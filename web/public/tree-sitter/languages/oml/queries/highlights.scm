@@ -122,17 +122,16 @@
 
 ; ── Header name ──
 (name_field name: (identifier) @type.definition)
-(name_field name: (path) @type.definition)
+(name_field name: (name_path) @type.definition)
+
+; ── Item header `[[key]]` ──
+(item key: (item_key) @type.definition)
 
 ; ── Paths ──
 (path) @string.special
 
 ; ── Rule paths ──
-(rule_field
-  [
-    (path)
-    (identifier)
-  ] @function)
+(rule_field (rule_list (rule_matcher) @function))
 
 ; ── Typed values ──
 (value_expr

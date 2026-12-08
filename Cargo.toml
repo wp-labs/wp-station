@@ -1,6 +1,6 @@
 [package]
 name = "wp-station"
-version = "0.3.18" #@gxl:set(version)
+version = "0.3.19" #@gxl:set(version)
 edition = "2024"
 build = "build.rs"
 
@@ -84,3 +84,11 @@ serde_json = "~1.0"
 
 [dev-dependencies]
 sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio-rustls"] }
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false

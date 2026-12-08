@@ -14,6 +14,7 @@
   "copy_raw"
   "copy_event_parse"
   "no_match"
+  "late"
   "array"
 ] @keyword
 

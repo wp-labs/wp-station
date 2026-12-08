@@ -6356,8 +6356,8 @@ checksum = "ca0d1bf6fdd806e43ae5198f82f527056d359def39e54e67a0f478ac09dac081"
 
 [[package]]
 name = "tree-sitter-oml"
-version = "0.2.0"
-source = "git+https://github.com/wp-labs/tree-sitter-oml.git?branch=main#8f9ae5cc11a58063bbcd00d8df8b384b7721e62e"
+version = "0.3.0"
+source = "git+https://github.com/wp-labs/tree-sitter-oml.git?branch=main#2cf062025e8f230e2c85da0426e00ed09a87f031"
 dependencies = [
  "cc",
  "tree-sitter",
@@ -6375,7 +6375,7 @@ dependencies = [
 [[package]]
 name = "tree-sitter-wpl"
 version = "0.0.1"
-source = "git+https://github.com/wp-labs/tree-sitter-wpl.git?branch=main#f12646b15a8cd1f6ece3d8ab2599f418c4864b2d"
+source = "git+https://github.com/wp-labs/tree-sitter-wpl.git?branch=main#d026771dc5bb27be7fb442895b9383e9886554bf"
 dependencies = [
  "cc",
  "tree-sitter",
@@ -7776,7 +7776,7 @@ dependencies = [
 
 [[package]]
 name = "wp-station"
-version = "0.3.18"
+version = "0.3.19"
 dependencies = [
  "actix-files",
  "actix-web",
