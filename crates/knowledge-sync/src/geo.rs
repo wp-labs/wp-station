@@ -1217,9 +1217,9 @@ fn pick_name(names: &geoip2::Names<'_>) -> String {
 fn encode_geo_fields(record: &geoip2::City<'_>) -> Result<Vec<u8>> {
     let subdivision = record.subdivisions.first();
     let fields = [
-        pick_name(&record.continent.names),
+        record.continent.names.english.unwrap_or("").to_string(),
         record.country.iso_code.unwrap_or("").to_string(),
-        pick_name(&record.country.names),
+        record.country.names.english.unwrap_or("").to_string(),
         subdivision
             .and_then(|item| item.iso_code)
             .unwrap_or("")
