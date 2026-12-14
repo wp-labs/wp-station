@@ -11,6 +11,7 @@ use crate::constants::sandbox::{
 };
 use crate::error::AppError;
 use crate::server::sandbox::analyze::{self, StageError};
+use crate::utils::SystemKind;
 use crate::utils::sandbox::{self, SandboxWorkspace};
 
 use super::progress::{RunResources, set_stage_log_path};
@@ -160,7 +161,7 @@ pub(super) async fn stage_preflight_check(
                 }
             }
         }
-        crate::utils::SystemKind::Wfusion => {
+        crate::utils::SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
             log_lines.push(format!("\n检查 TCP 端口 {}", WFUSION_RUNTIME_TCP_PORT));
             match sandbox::ensure_tcp_port_available(WFUSION_RUNTIME_TCP_PORT) {
                 Ok(_) => {
@@ -230,7 +231,7 @@ pub(super) async fn stage_preflight_check(
                 .await;
             }
         }
-        crate::utils::SystemKind::Wfusion => {
+        crate::utils::SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
             log_lines.push("\n检查 wfadm 命令".to_string());
             match sandbox::command_version_output("wfadm").await {
                 Ok(version) => {
@@ -299,7 +300,7 @@ pub(super) async fn stage_preflight_check(
                 }
             }
         }
-        crate::utils::SystemKind::Wfusion => {
+        crate::utils::SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
             log_lines.push("\n执行 wfadm check".to_string());
             match sandbox::run_wfadm_check(&workspace.project_dir).await {
                 Ok(output) => {
@@ -373,7 +374,7 @@ pub(super) async fn stage_start_daemon(
     let port_check = match system {
         crate::utils::SystemKind::Wparse => sandbox::ensure_udp_port_available(RUNTIME_UDP_PORT)
             .map_err(|err| (RUNTIME_UDP_PORT.to_string(), "UDP", err)),
-        crate::utils::SystemKind::Wfusion => {
+        crate::utils::SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
             sandbox::ensure_tcp_port_available(WFUSION_RUNTIME_TCP_PORT)
                 .map_err(|err| (WFUSION_RUNTIME_TCP_PORT.to_string(), "TCP", err))
         }
@@ -472,7 +473,7 @@ pub(super) async fn stage_run_wpgen(
                     .unwrap_or_else(|| "GENERATOR_ANALYSE_FAILED".to_string()),
             )
         })?;
-    if system == crate::utils::SystemKind::Wfusion {
+    if system.is_wfusion() {
         use std::io::Write;
         let summary = analyze::wfusion_scenario_summary(&output.log_path);
         let mut log = std::fs::OpenOptions::new()
@@ -493,7 +494,7 @@ pub(super) async fn stage_run_wpgen(
             count,
             output.command_lines.join("\n")
         ),
-        crate::utils::SystemKind::Wfusion => format!(
+        crate::utils::SystemKind::WfusionSec | SystemKind::WfusionMetrics => format!(
             "wfgen 已执行{}个场景，发送{}条消息；详情见阶段日志。",
             output.scenario_count, count
         ),
@@ -537,7 +538,7 @@ pub(super) async fn stage_analyse_runtime_output(
         wait_ms,
         sandbox::daemon_command(system)
     );
-    if system == crate::utils::SystemKind::Wfusion {
+    if system.is_wfusion() {
         log_text.push_str(&analyze::wfusion_scenario_summary(
             &workspace.log_path("wfgen.log"),
         ));
@@ -565,7 +566,7 @@ pub(super) async fn stage_analyse_runtime_output(
                 "已等待{}ms 收集输出并关闭wparse；已模拟{}条消息，成功输出{}条。",
                 wait_ms, expected_success, analysis.metrics.output_count
             ),
-            crate::utils::SystemKind::Wfusion => format!(
+            crate::utils::SystemKind::WfusionSec | SystemKind::WfusionMetrics => format!(
                 "已等待{}ms 收集输出并关闭wfusion；已发送{}条消息，业务输出{}条。",
                 wait_ms, expected_success, analysis.metrics.output_count
             ),
@@ -588,7 +589,7 @@ pub(super) async fn stage_analyse_runtime_output(
                 analysis.metrics.output_count, expected_success
             ));
         }
-        if system == crate::utils::SystemKind::Wfusion && analysis.metrics.output_count == 0 {
+        if system.is_wfusion() && analysis.metrics.output_count == 0 {
             details.push(
                 "未观察到 WFusion 业务输出，请检查 data/out_dat/all.json 是否生成，以及场景是否命中规则"
                     .to_string(),

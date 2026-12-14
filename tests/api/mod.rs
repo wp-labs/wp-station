@@ -6,4 +6,3 @@ pub mod meta_test;
 pub mod overview_test;
 pub mod release_test;
 pub mod rules_test;
-pub mod user_test;

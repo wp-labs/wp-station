@@ -15,8 +15,7 @@ use self::defaults::{
     default_connect_timeout, default_database_host, default_database_name,
     default_database_password, default_database_port, default_database_username,
     default_idle_timeout, default_max_connections, default_max_retries_admin_api,
-    default_min_connections, default_poll_interval, default_poll_timeout,
-    default_repo_startup_strategy, default_ssl_mode,
+    default_min_connections, default_poll_interval, default_poll_timeout, default_ssl_mode,
 };
 use crate::utils::{SystemKind, layout_for_system};
 
@@ -200,35 +199,23 @@ impl DatabaseConf {
     }
 }
 
-/// Gitea 访问配置。
-#[derive(Debug, Deserialize, Clone)]
-pub struct GiteaConf {
-    pub base_url: String,
+/// 四个工作区使用的 Git 远端地址与机器人认证信息。
+///
+/// WFusion 的每个配置仓库包含完整的项目目录树，因此两个 release group 共用一个 URL。
+#[derive(Debug, Deserialize, Clone, Default)]
+pub struct GitConf {
+    #[serde(default)]
+    pub wparse_infra_url: String,
+    #[serde(default)]
+    pub wparse_models_url: String,
+    #[serde(default)]
+    pub wfusion_sec_url: String,
+    #[serde(default)]
+    pub wfusion_metrics_url: String,
+    #[serde(default)]
     pub username: String,
+    #[serde(default)]
     pub password: String,
-    #[serde(default = "default_repo_startup_strategy")]
-    pub repo_startup_strategy: RepoStartupStrategy,
-}
-
-/// Station 启动时本地双仓库与 Gitea 远端仓库的冲突处理策略。
-#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum RepoStartupStrategy {
-    /// 强制以 Gitea 为准：启动时用远端仓库覆盖本地目录。
-    Gitea,
-    /// 强制以本地为准：启动时用本地仓库覆盖远端 main 分支。
-    Local,
-}
-
-impl Default for GiteaConf {
-    fn default() -> Self {
-        GiteaConf {
-            base_url: "http://127.0.0.1:3000".to_string(),
-            username: "gitea".to_string(),
-            password: "123456".to_string(),
-            repo_startup_strategy: default_repo_startup_strategy(),
-        }
-    }
 }
 
 /// Assist 外部服务配置。
@@ -280,7 +267,7 @@ pub struct Setting {
     pub web: WebConf,
     pub database: DatabaseConf,
     #[serde(default)]
-    pub gitea: GiteaConf,
+    pub git: GitConf,
     #[serde(default)]
     pub assist: AssistConf,
     pub admin_api: AdminApiConf,
@@ -296,6 +283,8 @@ pub struct RepoLayout {
     pub models_root: PathBuf,
     pub infra_root: PathBuf,
     pub connectors_root: PathBuf,
+    /// WFusion 仓库包含 models、conf、connectors、topology 整棵项目树。
+    pub single_repo: bool,
 }
 
 impl Default for Setting {
@@ -304,7 +293,7 @@ impl Default for Setting {
             log: LogConf::default(),
             web: WebConf::default(),
             database: DatabaseConf::default(),
-            gitea: GiteaConf::default(),
+            git: GitConf::default(),
             assist: AssistConf::default(),
             admin_api: AdminApiConf {
                 enabled: true,
@@ -334,16 +323,22 @@ impl Setting {
                     );
                 }
 
+                // 本地私密配置可覆盖基础配置；环境变量优先级最高。
+                // config.local.toml 专门存放本机凭据，并由 .gitignore 排除。
+                let local_config_path = "config/config.local.toml";
+                let mut builder = Config::builder().add_source(File::with_name(config_path));
+                if Path::new(local_config_path).exists() {
+                    builder = builder.add_source(File::with_name(local_config_path));
+                }
+
                 // 环境变量可覆盖配置文件中的任意字段
                 // 格式：WP_STATION__DATABASE__HOST、WP_STATION__DATABASE__NAME 等
                 // 前缀与首层 key、各层 key 之间统一用双下划线 __ 分隔
-                let builder = Config::builder()
-                    .add_source(File::with_name(config_path))
-                    .add_source(
-                        config::Environment::with_prefix("WP_STATION")
-                            .separator("__")
-                            .try_parsing(true),
-                    );
+                let builder = builder.add_source(
+                    config::Environment::with_prefix("WP_STATION")
+                        .separator("__")
+                        .try_parsing(true),
+                );
 
                 let config = builder.build().unwrap_or_else(|err| {
                     panic!("读取配置文件 {} 失败: {}", config_path, err);
@@ -369,5 +364,16 @@ impl Setting {
     /// 返回 `wparse` 的固定双仓库布局。
     pub fn wparse_layout(&self) -> RepoLayout {
         layout_for_system(SystemKind::Wparse).as_repo_layout()
+    }
+
+    /// 返回一个工作区/区域配置的远端地址。WFusion 的两个区域共用一个仓库。
+    pub fn git_remote_url(&self, system: SystemKind, area: crate::utils::ProjectArea) -> &str {
+        use crate::utils::ProjectArea;
+        match (system, area) {
+            (SystemKind::Wparse, ProjectArea::Infra) => &self.git.wparse_infra_url,
+            (SystemKind::Wparse, ProjectArea::Models) => &self.git.wparse_models_url,
+            (SystemKind::WfusionSec, _) => &self.git.wfusion_sec_url,
+            (SystemKind::WfusionMetrics, _) => &self.git.wfusion_metrics_url,
+        }
     }
 }

@@ -1,18 +1,15 @@
 #!/usr/bin/env python3
 """
 clean.py — 清理开发环境（本地用）
-  1. 删除 tmp 和双系统本地仓库目录
+  1. 删除 tmp 和四个远端仓库的本地 clone
   2. 清空数据库（PostgreSQL 删除表，SQLite 删除数据库文件）
-  3. 删除双系统 Gitea 仓库
+
+不会删除任何远端 Git 仓库。Station 通过 Git transport 使用 Gitea/CNB，远端仓库不属于本机清理范围。
 
 依赖：PostgreSQL 模式下需要 pip install psycopg2-binary
 """
 
 import shutil
-import urllib.request
-import urllib.error
-import base64
-import os
 from pathlib import Path
 
 try:
@@ -30,23 +27,10 @@ DB_NAME     = "wp-station"
 DB_USER     = "postgres"
 DB_PASS     = "123456"
 
-GITEA_URL   = "http://127.0.0.1:3000"
-GITEA_USER  = "gitea"
-GITEA_PASS  = "12345678"
-GITEA_TIMEOUT = 20
-
 LOCAL_DIRS = [
     "tmp",
-    # 本地 Gitea 仓库统一位于该根目录，清理时连根目录一并删除，
-    # 避免仓库已删完但空的 gitea 目录残留。
-    "gitea",
-]
-
-REMOTE_REPOS = [
-    "wparse__models",
-    "wparse__infra",
-    "wfusion__models",
-    "wfusion__infra",
+    # Station 直接克隆四个远端 Git 仓库到这里；只删本地工作副本，不触碰远端。
+    "git_repos",
 ]
 
 DROP_TABLES = [
@@ -55,12 +39,14 @@ DROP_TABLES = [
     'public.operation_log',
     'public.performance_results',
     'public.performance_tasks',
+    'public.release_git_targets',
     'public.release_restore_jobs',
     'public.release_targets',
     'public.releases',
     'public.sandbox_runs',
     'public.seaql_migrations',
-    'public."user"',
+    'public.workspace_git_locks',
+    'public.workspace_git_sync_states',
 ]
 
 # ── 颜色输出 ─────────────────────────────────────────────────────
@@ -88,14 +74,29 @@ def prune_empty_parent_dirs(path: Path, stop_at: Path):
 def load_config():
     if not CONFIG_PATH.exists():
         warn(f"配置文件不存在，使用默认数据库配置: {CONFIG_PATH}")
-        return {}
+        config = {}
+    else:
+        try:
+            with CONFIG_PATH.open("rb") as f:
+                config = tomllib.load(f)
+        except Exception as exc:
+            warn(f"读取配置文件失败，使用默认数据库配置: {exc}")
+            config = {}
 
-    try:
-        with CONFIG_PATH.open("rb") as f:
-            return tomllib.load(f)
-    except Exception as exc:
-        warn(f"读取配置文件失败，使用默认数据库配置: {exc}")
-        return {}
+    # 与 Station 一致：本机配置覆盖仓库默认配置；其中的 Git 凭据不会被打印或使用。
+    local_config_path = SCRIPT_DIR / "config" / "config.local.toml"
+    if local_config_path.exists():
+        try:
+            with local_config_path.open("rb") as f:
+                local_config = tomllib.load(f)
+            for section, values in local_config.items():
+                if isinstance(values, dict) and isinstance(config.get(section), dict):
+                    config[section].update(values)
+                else:
+                    config[section] = values
+        except Exception as exc:
+            warn(f"读取本机配置失败，忽略 {local_config_path}: {exc}")
+    return config
 
 
 def resolve_sqlite_path(database_url: str) -> Path | None:
@@ -140,10 +141,13 @@ def cleanup_sqlite_database(database_url: str):
 # 1. 删除本地目录
 # ─────────────────────────────────────────────────────────────────
 def step_delete_dirs():
-    info("=== 1/3 删除本地目录 ===")
+    info("=== 1/2 删除本地目录 ===")
     for name in LOCAL_DIRS:
-        target = (SCRIPT_DIR / name).resolve()
-        if target.exists():
+        target = SCRIPT_DIR / name
+        if target.is_symlink():
+            target.unlink()
+            info(f"已删除本地目录链接: {target}")
+        elif target.is_dir():
             shutil.rmtree(target)
             info(f"已删除: {target}")
             prune_empty_parent_dirs(target.parent, SCRIPT_DIR)
@@ -154,7 +158,7 @@ def step_delete_dirs():
 # 2. 清空数据库表
 # ─────────────────────────────────────────────────────────────────
 def step_drop_tables():
-    info("=== 2/3 清空数据库表 ===")
+    info("=== 2/2 清空数据库表 ===")
     config = load_config()
     database = config.get("database", {})
     database_url = str(database.get("url", "")).strip()
@@ -171,13 +175,19 @@ def step_drop_tables():
         return
 
     try:
-        conn = psycopg2.connect(
-            host=database.get("host", DB_HOST),
-            port=database.get("port", DB_PORT),
-            dbname=database.get("name", DB_NAME),
-            user=database.get("username", DB_USER),
-            password=database.get("password", DB_PASS),
-        )
+        if database_url.startswith(("postgres://", "postgresql://")):
+            conn = psycopg2.connect(database_url)
+        elif database_url and not database_url.startswith(("sqlite:",)):
+            error(f"不支持的数据库 URL scheme: {database_url.split(':', 1)[0]}")
+            return
+        else:
+            conn = psycopg2.connect(
+                host=database.get("host", DB_HOST),
+                port=database.get("port", DB_PORT),
+                dbname=database.get("name", DB_NAME),
+                user=database.get("username", DB_USER),
+                password=database.get("password", DB_PASS),
+            )
         conn.autocommit = True
         cur = conn.cursor()
         for table in DROP_TABLES:
@@ -190,63 +200,7 @@ def step_drop_tables():
         error(f"数据库操作失败: {e}")
 
 # ─────────────────────────────────────────────────────────────────
-# 3. 删除 Gitea 仓库
-# ─────────────────────────────────────────────────────────────────
-def delete_gitea_repo(repo: str) -> bool:
-    """删除单个 Gitea 仓库；仓库不存在视为成功，临时错误自动重试。"""
-    gitea_url = os.environ.get("WARP_STATION_GITEA_URL", GITEA_URL).rstrip("/")
-    gitea_user = os.environ.get("WARP_STATION_GITEA_USER", GITEA_USER)
-    gitea_pass = os.environ.get("WARP_STATION_GITEA_PASS", GITEA_PASS)
-    url = f"{gitea_url}/api/v1/repos/{gitea_user}/{repo}"
-    token = base64.b64encode(f"{gitea_user}:{gitea_pass}".encode()).decode()
-    req = urllib.request.Request(
-        url,
-        method="DELETE",
-        headers={"Authorization": f"Basic {token}"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=GITEA_TIMEOUT) as response:
-            if 200 <= response.status < 300:
-                info(f"已删除 Gitea 仓库: {gitea_user}/{repo}")
-                return True
-            error(f"删除仓库失败: repo={gitea_user}/{repo}, http={response.status}")
-            return False
-    except urllib.error.HTTPError as e:
-        # 404 幂等处理：仓库已被删除时不应阻断整次清理。
-        if e.code == 404:
-            warn(f"仓库不存在，跳过: {gitea_user}/{repo}")
-            return True
-
-        body = e.read().decode("utf-8", errors="replace").strip()
-        detail = f"，响应={body[:300]}" if body else ""
-        error(f"删除仓库失败: repo={gitea_user}/{repo}, http={e.code}{detail}")
-        return False
-    except urllib.error.URLError as e:
-        error(f"无法连接 Gitea: repo={gitea_user}/{repo}, error={e.reason}")
-        return False
-    except OSError as e:
-        error(f"Gitea 连接异常: repo={gitea_user}/{repo}, error={e}")
-        return False
-
-    return False
-
-def step_delete_gitea_repos():
-    info("=== 3/3 删除 Gitea 仓库 ===")
-    failed = []
-    for repo in REMOTE_REPOS:
-        if not delete_gitea_repo(repo):
-            failed.append(repo)
-    if failed:
-        error(f"Gitea 仓库清理失败: {', '.join(failed)}")
-        return False
-    return True
-
-# ─────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     step_delete_dirs()
     step_drop_tables()
-    if step_delete_gitea_repos():
-        info("=== 清理完成 ===")
-    else:
-        error("=== 清理未完成 ===")
-        raise SystemExit(1)
+    info("=== 本机清理完成（未删除远端 Git 仓库）===")

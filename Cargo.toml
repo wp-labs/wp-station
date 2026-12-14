@@ -1,11 +1,11 @@
 [package]
 name = "wp-station"
-version = "0.3.19" #@gxl:set(version)
+version = "1.0.0" #@gxl:set(version)
 edition = "2024"
 build = "build.rs"
 
 [workspace]
-members = ["crates/gitea", "crates/migrations", "crates/knowledge-sync"]
+members = ["crates/git", "crates/migrations", "crates/knowledge-sync"]
 resolver = "3"
 
 [dependencies]
@@ -29,7 +29,6 @@ orion-error = "0.9"
 strum = { version = "0.28.0", features = ["derive"] }
 anyhow = "~1"
 lazy_static = "1.4"
-bcrypt = "0.19"
 aes-gcm = "0.10"
 base64 = "0.22"
 rand = "0.10.2"
@@ -41,17 +40,17 @@ tar = "0.4"
 flate2 = "1"
 zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
 
-wp_oml        = { package = "wp-oml",        git = "https://github.com/wp-labs/wp-motor", tag = "v1.46.0" }
-wp-proj       = { package = "wp-proj",       git = "https://github.com/wp-labs/wp-motor", tag = "v1.46.0" }
-wp_data_utils = { package = "wp-data-utils", git = "https://github.com/wp-labs/wp-motor", tag = "v1.46.0" }
+wp_oml        = { package = "wp-oml",        git = "https://github.com/wp-labs/wp-motor", tag = "v1.47.0" }
+wp-proj       = { package = "wp-proj",       git = "https://github.com/wp-labs/wp-motor", tag = "v1.47.0" }
+wp_data_utils = { package = "wp-data-utils", git = "https://github.com/wp-labs/wp-motor", tag = "v1.47.0" }
 wpl           = { package = "wp-lang",       version = "~0.8.2" }
 wp_primitives = { package = "wp-primitives", version = "~0.2" }
 wp-knowledge  = "~0.19"
 wp-model-core = "~0.10"
 wp-parse-api = "~0.12"
 wp-data-fmt = "0.10"
-wf-engine = { git = "https://github.com/wp-labs/wp-reactor.git", tag = "v2.7.0" }
-wf-lang = { git = "https://github.com/wp-labs/wp-reactor.git", tag = "v2.7.0" }
+wf-engine = { git = "https://github.com/wp-labs/wp-reactor.git", tag = "v2.14.1" }
+wf-lang = { git = "https://github.com/wp-labs/wp-reactor.git", tag = "v2.14.1" }
 
 # Tree-sitter 支持（用于代码格式化）
 # tree-sitter = "0.26.6"
@@ -72,7 +71,7 @@ wp-station-knowledge-sync = { path = "crates/knowledge-sync" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 
 # git支持
-gitea = {package = "gitea", path = "crates/gitea"}
+wp_git = { package = "wp-git", path = "crates/git" }
 
 # 命令行辅助
 tokio-util = { version = "0.7", features = ["full"] }

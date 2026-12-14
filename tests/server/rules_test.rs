@@ -39,12 +39,12 @@ async fn test_wfusion_scenarios_rule_round_trip_via_logic() {
     let name = format!("scenario-{}", rand_suffix());
     let file = format!("{name}/{name}.wfg");
 
-    create_rule_file_logic(SystemKind::Wfusion, RuleType::Scenarios, file.clone())
+    create_rule_file_logic(SystemKind::WfusionSec, RuleType::Scenarios, file.clone())
         .await
         .expect("create scenario rule");
 
     save_rule_logic(
-        SystemKind::Wfusion,
+        SystemKind::WfusionSec,
         RuleType::Scenarios,
         file.clone(),
         Some("scenario sandbox {}".to_string()),
@@ -53,7 +53,7 @@ async fn test_wfusion_scenarios_rule_round_trip_via_logic() {
     .expect("save scenario rule");
 
     let files = get_rule_files_logic(RuleFilesQuery {
-        system: SystemKind::Wfusion,
+        system: SystemKind::WfusionSec,
         rule_type: RuleType::Scenarios,
         keyword: None,
         page: PageQuery {
@@ -65,10 +65,13 @@ async fn test_wfusion_scenarios_rule_round_trip_via_logic() {
     .expect("list scenario rules");
     assert!(files.items.iter().any(|item| item.file == file));
 
-    let content =
-        get_rule_content_logic(SystemKind::Wfusion, RuleType::Scenarios, Some(file.clone()))
-            .await
-            .expect("get scenario content");
+    let content = get_rule_content_logic(
+        SystemKind::WfusionSec,
+        RuleType::Scenarios,
+        Some(file.clone()),
+    )
+    .await
+    .expect("get scenario content");
     assert_eq!(content["content"], "scenario sandbox {}");
 
     cleanup_rule(RuleType::Scenarios, &file);
@@ -81,12 +84,12 @@ async fn test_wfusion_scenarios_supports_legacy_nested_virtual_name() {
     let file = format!("{name}/{name}.wfg");
     let legacy_file = format!("{name}.wfg");
 
-    create_rule_file_logic(SystemKind::Wfusion, RuleType::Scenarios, file.clone())
+    create_rule_file_logic(SystemKind::WfusionSec, RuleType::Scenarios, file.clone())
         .await
         .expect("create scenario rule");
 
     save_rule_logic(
-        SystemKind::Wfusion,
+        SystemKind::WfusionSec,
         RuleType::Scenarios,
         file.clone(),
         Some("scenario legacy {}".to_string()),
@@ -94,10 +97,13 @@ async fn test_wfusion_scenarios_supports_legacy_nested_virtual_name() {
     .await
     .expect("save scenario rule");
 
-    let content =
-        get_rule_content_logic(SystemKind::Wfusion, RuleType::Scenarios, Some(legacy_file))
-            .await
-            .expect("get legacy scenario content");
+    let content = get_rule_content_logic(
+        SystemKind::WfusionSec,
+        RuleType::Scenarios,
+        Some(legacy_file),
+    )
+    .await
+    .expect("get legacy scenario content");
     assert_eq!(content["content"], "scenario legacy {}");
 
     cleanup_rule(RuleType::Scenarios, &file);
@@ -302,7 +308,7 @@ async fn test_delete_rule_file_logic_for_standard_rule() {
 #[tokio::test]
 async fn test_wfusion_global_rule_can_be_deleted() {
     setup_db().await;
-    let layout = layout_for_system(SystemKind::Wfusion).as_repo_layout();
+    let layout = layout_for_system(SystemKind::WfusionSec).as_repo_layout();
     write_rule_content(
         &layout,
         RuleType::Rule,
@@ -312,7 +318,7 @@ async fn test_wfusion_global_rule_can_be_deleted() {
     .expect("write global rule");
 
     delete_rule_file_logic(
-        SystemKind::Wfusion,
+        SystemKind::WfusionSec,
         RuleType::Rule,
         "_global.wfl".to_string(),
     )

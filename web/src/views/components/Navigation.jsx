@@ -82,7 +82,7 @@ function Navigation({ children, onLocaleChange }) {
     external: true,
   };
   const simulateDebugMenuItem = {
-    path: currentSystem === 'wfusion' ? '/wfusion-rule-editor' : '/simulate-debug',
+    path: currentSystem.startsWith('wfusion-') ? '/wfusion-rule-editor' : '/simulate-debug',
     name: t('navigation.simulateDebug'),
     page: 'simulate-debug',
   };

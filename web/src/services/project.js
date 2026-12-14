@@ -4,11 +4,6 @@ import { resolveSystem } from './system';
 const API_BASE = '/api';
 const IMPORTABLE_FOLDER_NAMES = new Set(['conf', 'connectors', 'models', 'topology']);
 
-function getOperatorHeader() {
-  const username = sessionStorage.getItem('username');
-  return username ? { 'X-Operator': encodeURIComponent(username) } : {};
-}
-
 async function parseErrorResponse(response, fallback) {
   try {
     const body = await response.json();
@@ -23,7 +18,6 @@ export async function importProjectArchive(file, system) {
   const response = await fetch(`${API_BASE}/project/import/archive?system=${encodeURIComponent(targetSystem)}`, {
     method: 'POST',
     headers: {
-      ...getOperatorHeader(),
       'Content-Type': 'application/octet-stream',
       'X-File-Name': encodeURIComponent(file.name),
     },
@@ -147,7 +141,6 @@ export async function confirmProjectArchiveImport(importId, system) {
   const response = await fetch(`${API_BASE}/project/import/archive/confirm`, {
     method: 'POST',
     headers: {
-      ...getOperatorHeader(),
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ system: resolveSystem(system), import_id: importId }),
@@ -172,7 +165,6 @@ export async function exportProjectArchive(system) {
   const targetSystem = resolveSystem(system);
   const response = await fetch(`${API_BASE}/project/export/archive?system=${encodeURIComponent(targetSystem)}`, {
     method: 'GET',
-    headers: getOperatorHeader(),
   });
 
   if (!response.ok) {
@@ -182,7 +174,7 @@ export async function exportProjectArchive(system) {
   const blob = await response.blob();
   const disposition = response.headers.get('content-disposition') || '';
   const match = disposition.match(/filename="?([^";]+)"?/i);
-  const archivePrefix = targetSystem === 'wfusion' ? 'wfusion' : 'wparse';
+  const archivePrefix = targetSystem.startsWith('wfusion-') ? targetSystem : 'wparse';
   const fileName = match?.[1]
     || `${archivePrefix}-${Math.floor(Date.now() / 1000)}.tar.gz`;
   return { blob, fileName };

@@ -80,9 +80,6 @@ function App() {
     <ConfigProvider locale={antdLocale} theme={theme}>
       <AntdApp>
         <Routes>
-          {/* 兼容旧地址，应用不再显示独立登录页。 */}
-          <Route path="/login" element={<Navigate to="/rule-manage" replace />} />
-
           {/* 统一使用主导航进入各业务页面。 */}
           <Route
             path="/*"

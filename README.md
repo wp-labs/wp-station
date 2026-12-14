@@ -27,13 +27,13 @@
 |------|------|
 | Rust 后端 | 提供 API、持久化、任务调度、规则校验、设备健康检查 |
 | React 前端 | 控制台 UI，通过 `/api` 调后端 |
-| Station SQLite / PostgreSQL | 承载设备、发布、用户及任务运行记录 |
-| `project_models` | `wpl` / `oml` / `knowledge` 等 model 侧文件主数据源 |
-| `project_infra` | `conf` / `connectors` / `topology` 等 infra 侧文件主数据源 |
-| Gitea / WarpParse 设备 | 分别承接配置版本化和远端配置加载 |
+| Station SQLite / PostgreSQL | 承载设备、发布及任务运行记录 |
+| `git_repos/wparse-models` | WParse 的 `models/*` 本地工作区 |
+| `git_repos/wparse-infra` | WParse 的 `conf` / `connectors` / `topology` 本地工作区 |
+| 远端 Git / WarpParse 与 WFusion 设备 | Git 承接配置版本化；设备负责远端配置加载 |
 | 目标 PostgreSQL / Redis | 分别承接资产、Geo 查询数据和 IP / 域名情报集合 |
 
-> 当前运行时采用双仓库布局：`project_models` 保存 `models/*`，`project_infra` 保存 `conf`、`connectors`、`topology`。只有首次部署且 Gitea 对应仓库不存在时，Station 才用 `default_configs/` 初始化该仓库；后续重启和项目导入不会自动补入默认文件。
+> Station 提供 `wparse`、`wfusion-sec`、`wfusion-metrics` 三个隔离工作区。WParse 使用 `git_repos/wparse-models` 与 `git_repos/wparse-infra` 两个 Git 仓库；两个 WFusion 工作区各自使用包含 `conf/`、`connectors/`、`models/`、`topology/` 的单体仓库。Station 启动时只从配置的 Git 远端克隆或同步规则仓库；首次初始化无法连接远端时会报错，不会创建默认配置文件。
 
 业务配置保存与知识库数据同步是两条独立链路：前者进入仓库和发布流程，后者更新 PostgreSQL 或 Redis 中的查询数据。
 
@@ -47,7 +47,7 @@
 
 **按功能需要**
 
-- Gitea：首次初始化本地仓库、配置同步、发布差异查看
+- Git 远端（本地 Gitea 或 CNB）：配置同步、草稿差异和发布；Station 通过 Git transport 访问，不调用托管平台 API
 - WarpParse 设备：健康检查、发布、回滚
 - Assist 服务：AI/人工辅助任务
 
@@ -68,13 +68,20 @@ project_infra = "./project_infra"
 [database]
 url = "sqlite://db/station.db"
 
-[gitea]
-base_url = "http://localhost:3000"
-username = "gitea"
-password = "<本地 Gitea 密码>"
+[git]
+wparse_infra_url = "http://127.0.0.1:3000/gitea/center-infra-alpha.git"
+wparse_models_url = "http://127.0.0.1:3000/gitea/wp-rules-center.git"
+wfusion_sec_url = "http://127.0.0.1:3000/gitea/wf-rules-sec.git"
+wfusion_metrics_url = "http://127.0.0.1:3000/gitea/wf-rules-ops.git"
 ```
 
-`project_models` 和 `project_infra` 默认位于当前工作目录。常规配置支持环境变量覆盖，例如 `WP_STATION__WEB__PORT=8082`。知识库同步的数据库、Redis、Doris 地址及凭据只由部署环境变量注入，不写入 `config/config.toml`，也不在页面编辑。
+本地 Git 仓库默认位于当前工作目录的 `git_repos/`。常规配置支持环境变量覆盖，例如 `WP_STATION__WEB__PORT=8082`。知识库同步的数据库、Redis、Doris 地址及凭据只由部署环境变量注入，不写入 `config/config.toml`，也不在页面编辑。
+
+私有 Git 仓库认证填写在本地私密配置 `config/config.local.toml`，该文件不纳入 Git。复制 `config/config.local.toml.example` 后，填写有四个仓库读写权限的账号和 Access Token，然后重启 Station。Git 凭据只用于 HTTPS Git transport，不会写入 remote URL。部署环境可由容器 Secret 注入 `WP_STATION__GIT__USERNAME` / `WP_STATION__GIT__PASSWORD`，环境变量优先级高于本地文件。
+
+Station 只使用 Git clone/fetch/push，不调用 Gitea API；本地联调可把四个 URL 指向本机 Gitea，部署后替换成 CNB 仓库地址。部署时由容器编排或 Secret 管理器注入同名环境变量；令牌只授予这四个仓库所需的读取和写入权限。
+
+在 `wp-wf-work` 测试三个运行时，请分别运行 `python3 scripts/run_local_daemon.py wparse`、`python3 scripts/run_local_daemon.py wfusion-sec`、`python3 scripts/run_local_daemon.py wfusion-ops`。脚本要求 `project_remote.enabled=false`、输入源为绑定 loopback 的 TCP、管理端口只绑定 `127.0.0.1`；macOS 沙盒只允许进程访问本机网络，默认运行 600 秒后停止。修改运行配置后须停止旧进程并重新启动，磁盘变更不会断开旧进程已建立的连接。
 
 设备连接 Token 使用 AES-256-GCM 加密后保存在 Station 数据库。默认使用程序内置的固定密钥，启动无需配置密钥；可选用 `WP_STATION_DEVICE_TOKEN_KEY` 覆盖，值为 **32 字节随机密钥的 Base64 编码**（可用 `openssl rand -base64 32` 生成一次并保存）。首次启动会在一个事务内把已有明文 Token 原位加密，以后启动会验证已有密文。**已加密数据必须继续使用原密钥**：曾用环境密钥加密的库，移除环境变量后无法用内置密钥解密，Station 会停止启动而不会改写密文。内置密钥随程序分发，只用于避免数据库直接存放明文；如需防止持有程序文件的人解密数据库，应使用独立的部署密钥。设备列表与刷新接口只返回 `has_token` 状态，编辑连接时 Token 留空表示沿用原值。
 

@@ -10,7 +10,7 @@ use crate::db::{
     DeviceStatus, find_device_by_id, update_device_health_error, update_device_runtime_state,
     update_device_status,
 };
-use crate::utils::{SystemKind, WarpParseService, WfusionService};
+use crate::utils::{WarpParseService, WfusionService};
 use chrono::Utc;
 
 /// 设备健康检查结果。
@@ -44,7 +44,7 @@ pub async fn check_device_health_with_detail(device_id: i32) -> DeviceHealthChec
         }
     };
 
-    if device.system == SystemKind::Wfusion.as_ref() {
+    if device.system.starts_with("wfusion") {
         let service = match WfusionService::new() {
             Ok(service) => service,
             Err(err) => {

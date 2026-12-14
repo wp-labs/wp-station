@@ -12,21 +12,19 @@ import { resolveSystem } from './system';
  * @param {Object} options - 查询选项
  * @param {string} [options.version] - 版本号
  * @param {string} [options.pipeline] - 流水线关键词
- * @param {string} [options.createdBy] - 发布人
  * @param {string} [options.status] - 状态（WAIT/RUNNING/PASS/FAIL/PARTIAL_FAIL）
  * @param {number} [options.page] - 页码（默认 1）
  * @param {number} [options.pageSize] - 每页条数（默认 10）
  * @returns {Promise<Object>} 分页结果
  */
 export async function fetchReleases(options = {}) {
-  const { version, pipeline, createdBy, status, page = 1, pageSize = 10, system } = options;
+  const { version, pipeline, status, page = 1, pageSize = 10, system } = options;
 
   const response = await httpRequest.get('/releases', {
     params: {
       system: resolveSystem(system),
       version: version || undefined,
       pipeline: pipeline || undefined,
-      created_by: createdBy || undefined,
       status: status || undefined,
       page,
       page_size: pageSize,
@@ -43,7 +41,6 @@ export async function fetchReleases(options = {}) {
     releaseGroup: item.release_group,
     status: item.status,
     pipeline: item.pipeline,
-    owner: item.owner || item.created_by || '',
     stages: item.stages || [],
     createdAt: item.created_at,
     updatedAt: item.updated_at,
@@ -63,6 +60,40 @@ export async function fetchReleases(options = {}) {
     page: payload.page ?? page,
     pageSize: payload.page_size ?? pageSize,
   };
+}
+
+/** 用户手动同步当前工作区远端 main，并按最近成功版本生成或刷新草稿。 */
+export async function reconcileReleaseWorkspace(system) {
+  const response = await httpRequest.post('/releases/reconcile', {
+    system: resolveSystem(system),
+  });
+  return response?.success === true ? response : response?.data || response;
+}
+
+export async function resolveReleaseConflict(releaseId, system, choice) {
+  return httpRequest.post(`/releases/${releaseId}/resolve-conflict`, {
+    system: resolveSystem(system),
+    choice,
+  });
+}
+
+/** 获取工作区各 Git 远端最近一次对账状态。 */
+export async function fetchGitSyncStatus(system) {
+  const response = await httpRequest.get('/releases/git-sync', {
+    params: { system: resolveSystem(system) },
+  });
+  const payload = Array.isArray(response) ? response : response?.data || [];
+  return payload.map((state) => ({
+    repo: state.repo,
+    status: state.status,
+    remoteMainSha: state.remote_main_sha,
+    activeBranch: state.active_branch,
+    activeBranchSha: state.active_branch_sha,
+    lastSuccessfulTag: state.last_successful_tag,
+    errorMessage: state.error_message,
+    lastSyncedAt: state.last_synced_at,
+    updatedAt: state.updated_at,
+  }));
 }
 
 /**
@@ -91,7 +122,9 @@ export async function fetchReleaseDetail(releaseId, system) {
   const response = await httpRequest.get(`/releases/${releaseId}`, {
     params: { system: resolveSystem(system) },
   });
-  return response?.id ? response : response?.data || response || null;
+  const payload = response?.id ? response : response?.data || response || null;
+  if (!payload) return null;
+  return payload;
 }
 
 /**
@@ -172,7 +205,6 @@ export async function rollbackRelease(releaseId, deviceIds = [], targetIds = [],
  * @returns {Promise<Object>} 还原结果
  */
 export async function restoreRelease(releaseId, releaseGroup, deviceIds, note, system) {
-  const username = sessionStorage.getItem('username');
   const response = await httpRequest.post(
     `/releases/${releaseId}/restore`,
     {
@@ -181,7 +213,6 @@ export async function restoreRelease(releaseId, releaseGroup, deviceIds, note, s
       device_ids: deviceIds,
       note: typeof note === 'string' && note.trim() ? note.trim() : undefined,
     },
-    username ? { headers: { 'X-Operator': encodeURIComponent(username) } } : undefined,
   );
   return typeof response?.success === 'boolean' ? response : response?.data || response;
 }

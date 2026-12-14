@@ -35,10 +35,11 @@ pub struct DeviceHealthSnapshot {
 }
 
 /// `wfusion` 发布请求最小载荷。
+///
+/// WFusion 的 project_remote 是单仓库模式，版本请求不能带 WParse 的 models/infra 分组。
 #[derive(Debug, Clone)]
 pub struct PublishPayload {
     pub version: String,
-    pub release_group: String,
 }
 
 #[derive(Deserialize, Debug)]
@@ -196,7 +197,6 @@ impl WfusionService {
             "wait": true,
             "update": true,
             "version": payload.version,
-            "group": payload.release_group,
             "timeout_ms": 15000,
             "reason": "wp-station deployment",
         });

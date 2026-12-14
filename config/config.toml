@@ -22,14 +22,16 @@ url = "sqlite://db/station.db"
 # idle_timeout = 600
 # ssl_mode = "prefer"
 
-[gitea]
-base_url = "http://127.0.0.1:3000"
+[git]
+# 四个工作区远端。测试环境指向本机 Gitea；部署环境可用 WP_STATION__GIT__*_URL 覆盖。
+wparse_infra_url = "http://127.0.0.1:3000/gitea/center-infra-alpha.git"
+wparse_models_url = "http://127.0.0.1:3000/gitea/wp-rules-center.git"
+wfusion_sec_url = "http://127.0.0.1:3000/gitea/wf-rules-sec.git"
+wfusion_metrics_url = "http://127.0.0.1:3000/gitea/wf-rules-ops.git"
+# 本地私有仓库认证填入 config/config.local.toml 的 username / password；文件会被 Git 忽略。
+# password 使用 Gitea Access Token；也可用 WP_STATION__GIT__USERNAME / WP_STATION__GIT__PASSWORD 覆盖。
 username = "gitea"
-password = "12345678"
-# 启动时双仓库同步策略：gitea / local
-# gitea: 容器内不存在时，以 Gitea 为准覆盖本地
-# local: 当本地仓库存在，以本地为准覆盖 Gitea
-repo_startup_strategy = "gitea"
+password = "dfaef66b57174808702db509210246072fd07438"
 
 [assist]
 base_url = "https://analyze.warpparse.ai"

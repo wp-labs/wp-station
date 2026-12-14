@@ -114,7 +114,7 @@ pub async fn spawn_daemon(
     let mut cmd = Command::new(&binary);
     let command_line = match system {
         SystemKind::Wparse => format!("{} daemon", binary.display()),
-        SystemKind::Wfusion => format!(
+        SystemKind::WfusionSec | SystemKind::WfusionMetrics => format!(
             "{} daemon -c conf/wfusion.toml --overlay {}",
             binary.display(),
             wfusion_source_overlay_path(project_dir).display()
@@ -129,7 +129,7 @@ pub async fn spawn_daemon(
         .current_dir(project_dir)
         .stdout(stdout)
         .stderr(stderr);
-    if matches!(system, SystemKind::Wfusion) {
+    if system.is_wfusion() {
         let overlay_path = wfusion_source_overlay_path(project_dir);
         if !overlay_path.is_file() {
             return Err(AppError::validation(format!(
@@ -181,7 +181,7 @@ pub async fn run_generator(
             )
             .await
         }
-        SystemKind::Wfusion => {
+        SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
             let scenarios = select_wfusion_scenarios(project_dir, sample_count)?;
             run_generator_wfusion(
                 &binary,
@@ -683,7 +683,7 @@ async fn read_file_contains(path: &Path, needle: &str) -> Result<bool, AppError>
 pub fn daemon_command(system: SystemKind) -> &'static str {
     match system {
         SystemKind::Wparse => "wparse",
-        SystemKind::Wfusion => "wfusion",
+        SystemKind::WfusionSec | SystemKind::WfusionMetrics => "wfusion",
     }
 }
 
@@ -691,7 +691,7 @@ pub fn daemon_command(system: SystemKind) -> &'static str {
 pub fn generator_command(system: SystemKind) -> &'static str {
     match system {
         SystemKind::Wparse => "wpgen",
-        SystemKind::Wfusion => "wfgen",
+        SystemKind::WfusionSec | SystemKind::WfusionMetrics => "wfgen",
     }
 }
 
@@ -699,7 +699,7 @@ pub fn generator_command(system: SystemKind) -> &'static str {
 pub fn daemon_ready_marker(system: SystemKind) -> &'static str {
     match system {
         SystemKind::Wparse => "engine started",
-        SystemKind::Wfusion => "WarpFusion reactor started",
+        SystemKind::WfusionSec | SystemKind::WfusionMetrics => "WarpFusion reactor started",
     }
 }
 

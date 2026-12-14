@@ -370,7 +370,7 @@ fn sandbox_prepare_preserves_runtime_token_permissions() {
     let runtime = tokio::runtime::Runtime::new().expect("create runtime");
     runtime.block_on(setup_db());
 
-    let token_path = layout_for_system(SystemKind::Wfusion)
+    let token_path = layout_for_system(SystemKind::WfusionSec)
         .infra_root
         .join("runtime/admin_api.token");
     fs::create_dir_all(token_path.parent().expect("token parent")).expect("create token parent");
@@ -383,7 +383,7 @@ fn sandbox_prepare_preserves_runtime_token_permissions() {
     }
 
     let workspace =
-        SandboxWorkspace::prepare("sandbox-runtime-token-perms", SystemKind::Wfusion, &[])
+        SandboxWorkspace::prepare("sandbox-runtime-token-perms", SystemKind::WfusionSec, &[])
             .expect("prepare sandbox workspace");
 
     #[cfg(unix)]
@@ -410,9 +410,12 @@ fn sandbox_prepare_creates_wfusion_source_overlay() {
     let runtime = tokio::runtime::Runtime::new().expect("create runtime");
     runtime.block_on(setup_db());
 
-    let workspace =
-        SandboxWorkspace::prepare("sandbox-wfusion-source-overlay", SystemKind::Wfusion, &[])
-            .expect("prepare wfusion sandbox workspace");
+    let workspace = SandboxWorkspace::prepare(
+        "sandbox-wfusion-source-overlay",
+        SystemKind::WfusionSec,
+        &[],
+    )
+    .expect("prepare wfusion sandbox workspace");
     let overlay_path = workspace.root.join("source-overlay.toml");
     let overlay = fs::read_to_string(&overlay_path).expect("read wfusion source overlay");
     let source = fs::read_to_string(workspace.root.join("sources/tcp.toml"))
@@ -432,7 +435,7 @@ fn sandbox_wfusion_business_sinks_receive_all_windows() {
     let runtime = tokio::runtime::Runtime::new().expect("create runtime");
     runtime.block_on(setup_db());
 
-    let business_dir = layout_for_system(SystemKind::Wfusion)
+    let business_dir = layout_for_system(SystemKind::WfusionSec)
         .infra_root
         .join("topology/sinks/business.d");
     fs::create_dir_all(&business_dir).expect("create wfusion business sink directory");
@@ -456,9 +459,12 @@ sync = true
     )
     .expect("write wfusion business sink");
 
-    let workspace =
-        SandboxWorkspace::prepare("sandbox-wfusion-business-sinks", SystemKind::Wfusion, &[])
-            .expect("prepare wfusion sandbox workspace");
+    let workspace = SandboxWorkspace::prepare(
+        "sandbox-wfusion-business-sinks",
+        SystemKind::WfusionSec,
+        &[],
+    )
+    .expect("prepare wfusion sandbox workspace");
     let content = fs::read_to_string(
         workspace
             .project_dir
@@ -495,7 +501,7 @@ fn wfusion_analysis_prefers_sdm_alert_output() {
     let daemon_log = base.join("wfusion.log");
     fs::write(&daemon_log, "WarpFusion reactor started\n").expect("write daemon log");
 
-    let analysis = analyse_runtime_output(SystemKind::Wfusion, &base, &daemon_log, 6)
+    let analysis = analyse_runtime_output(SystemKind::WfusionSec, &base, &daemon_log, 6)
         .expect("analyse wfusion output");
 
     assert!(analysis.passed);
@@ -532,7 +538,7 @@ fn wfusion_analysis_lists_each_business_output() {
     let daemon_log = base.join("wfusion.log");
     fs::write(&daemon_log, "WarpFusion reactor started\n").expect("write daemon log");
 
-    let analysis = analyse_runtime_output(SystemKind::Wfusion, &base, &daemon_log, 5)
+    let analysis = analyse_runtime_output(SystemKind::WfusionSec, &base, &daemon_log, 5)
         .expect("analyse wfusion outputs");
 
     assert!(analysis.passed);
@@ -733,7 +739,7 @@ fn sandbox_wfusion_all_json_counts_as_success_output() {
     fs::write(out.join("sdm_alert.json"), "").unwrap();
     let log = base.path().join("wfusion.log");
     fs::write(&log, "").unwrap();
-    let analysis = analyse_runtime_output(SystemKind::Wfusion, base.path(), &log, 2).unwrap();
+    let analysis = analyse_runtime_output(SystemKind::WfusionSec, base.path(), &log, 2).unwrap();
     assert_eq!(analysis.metrics.output_count, 2);
     assert!(analysis.passed);
 }
@@ -747,9 +753,11 @@ fn sandbox_wfusion_counts_sent_events_without_generated_duplicates() {
         "Generated 100 events\nSent 10 events\nGenerated 200 events\nSent 20 events\n",
     )
     .unwrap();
-    let (count, _) =
-        wp_station::server::sandbox::analyze::analyse_generator_result(SystemKind::Wfusion, &log)
-            .unwrap();
+    let (count, _) = wp_station::server::sandbox::analyze::analyse_generator_result(
+        SystemKind::WfusionSec,
+        &log,
+    )
+    .unwrap();
     assert_eq!(count, 30);
 }
 

@@ -43,6 +43,7 @@ export async function fetchConnections(options = {}) {
 
   const items = rawItems.map((conn) => ({
     id: conn.id,
+    system: conn.system || resolveSystem(),
     name: conn.name || '',
     ip: conn.ip || '',
     port: conn.port,

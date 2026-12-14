@@ -3,7 +3,7 @@
 use super::status::{StageUpdate, apply_stage_updates};
 use super::*;
 use crate::db::ReleaseGroup;
-use crate::utils::{DeployCheckResult, DeployResult, PublishPayload, ServiceError, SystemKind};
+use crate::utils::{DeployCheckResult, DeployResult, PublishPayload, ServiceError};
 
 impl ReleaseTaskRunner {
     pub(super) async fn handle_deploy(
@@ -33,10 +33,15 @@ impl ReleaseTaskRunner {
             .unwrap_or(&target.target_config_version);
         let release_group = ReleaseGroup::parse(&target.release_group)
             .map_err(|err| anyhow::anyhow!(err.to_string()))?;
+        let request_group = if device.system.starts_with("wfusion") {
+            GROUP_ALL
+        } else {
+            release_group.as_ref()
+        };
         let request_summary = serde_json::json!({
             "operation": if is_rollback { "compensate" } else { "publish" },
             "version": version,
-            "group": release_group.as_ref(),
+            "group": request_group,
             "wait": true,
             "update": true,
         })
@@ -392,14 +397,13 @@ impl ReleaseTaskRunner {
         version: &str,
         release_group: ReleaseGroup,
     ) -> Result<DeployResult, ServiceError> {
-        if device.system == SystemKind::Wfusion.as_ref() {
+        if device.system.starts_with("wfusion") {
             return self
                 .wfusion_service
                 .publish(
                     device,
                     PublishPayload {
                         version: version.to_string(),
-                        release_group: release_group.as_ref().to_string(),
                     },
                 )
                 .await;
@@ -415,7 +419,7 @@ impl ReleaseTaskRunner {
         release_group: ReleaseGroup,
         expected_request_id: Option<&str>,
     ) -> Result<DeployCheckResult, ServiceError> {
-        if device.system == SystemKind::Wfusion.as_ref() {
+        if device.system.starts_with("wfusion") {
             return self
                 .wfusion_service
                 .check_deploy_success(device, version, expected_request_id)

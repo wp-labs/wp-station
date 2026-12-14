@@ -14,7 +14,6 @@ pub mod project;
 pub mod release;
 pub mod rules;
 pub mod sandbox;
-pub mod user;
 
 pub use assist_task::{assist_cancel, assist_get, assist_list, assist_reply, assist_submit};
 pub use config::{
@@ -42,8 +41,9 @@ pub use project::{
     import_project_from_files,
 };
 pub use release::{
-    create_release, get_release_detail, get_release_diff, get_release_restore, list_releases,
-    publish_release, restore_release, retry_release, rollback_release, validate_release,
+    create_release, get_git_sync_status, get_release_detail, get_release_diff, list_releases,
+    publish_release, reconcile_release_workspace_api, resolve_release_conflict_api, retry_release,
+    rollback_release, validate_release,
 };
 pub use rules::{
     create_rule_file, delete_rule_file, get_knowdb_config, get_rule_content, get_rule_files,
@@ -52,8 +52,4 @@ pub use rules::{
 pub use sandbox::{
     create_sandbox_run, get_latest_sandbox_run, get_sandbox_run, get_sandbox_stage_logs,
     list_sandbox_history, stop_sandbox_run,
-};
-pub use user::{
-    change_user_password, create_user, delete_user, list_users, login, reset_user_password,
-    update_user, update_user_status,
 };

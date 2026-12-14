@@ -716,7 +716,7 @@ const renderRuntimeDetailIcon = (label) => {
 function IntegrationOverviewPage() {
   const { t } = useTranslation();
   const { currentSystem } = useSystem();
-  const isWfusionSystem = currentSystem === 'wfusion';
+  const isWfusionSystem = currentSystem.startsWith('wfusion-');
   const [loading, setLoading] = useState(false);
   const [rows, setRows] = useState([]);
   const [associationRuleItems, setAssociationRuleItems] = useState([]);

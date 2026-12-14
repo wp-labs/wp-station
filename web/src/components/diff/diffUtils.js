@@ -42,7 +42,7 @@ export function parseDiffText(diffText) {
     }
 
     // Trim whitespace
-    const trimmedText = diffText.trim();
+    const trimmedText = diffText.replace(/\r\n/g, '\n').trim();
     
     if (trimmedText.length === 0) {
       console.warn('parseDiffText: Empty diff text provided');

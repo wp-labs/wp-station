@@ -86,8 +86,29 @@ pub fn write_rule_content_in_project_dir(
 ) -> Result<String, AppError> {
     let path = super::validation_target_path(project_dir, rule_type, file_name)?;
     super::ensure_parent_dir(&path)?;
-    fs::write(&path, content).map_err(AppError::internal)?;
+    let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
+    fs::write(&path, normalized).map_err(AppError::internal)?;
     Ok(path.to_string_lossy().to_string())
+}
+
+#[cfg(test)]
+mod line_ending_tests {
+    use super::*;
+
+    #[test]
+    fn saved_config_uses_lf_line_endings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_rule_content_in_project_dir(
+            dir.path(),
+            RuleType::Parse,
+            "wparse.toml",
+            "version = \"1.0\"\r\n[models]\r\nwpl = \"models/wpl\"\r\n",
+        )
+        .unwrap();
+        let bytes = fs::read(path).unwrap();
+        assert!(!bytes.contains(&b'\r'));
+        assert!(bytes.contains(&b'\n'));
+    }
 }
 
 /// 在项目目录中创建一个空的规则文件，返回实际写入路径。

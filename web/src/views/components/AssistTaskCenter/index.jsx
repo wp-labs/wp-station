@@ -226,7 +226,7 @@ function TaskDetailContent({ task, displayWaitSeconds, onFillClick }) {
 
 /**
  * 辅助任务中心主组件
- * 只在登录后渲染（由 App.jsx 在 RequireAuth 内部挂载）
+ * 由应用主布局挂载。
  */
 function AssistTaskCenter() {
   const { t } = useTranslation();

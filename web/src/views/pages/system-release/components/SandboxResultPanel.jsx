@@ -14,7 +14,7 @@ function SandboxResultPanel({
   cardStyle,
   system,
 }) {
-  const isWfusion = system === 'wfusion';
+  const isWfusion = String(system || '').startsWith('wfusion-');
 
   const stageKeyFor = (key) => {
     if (isWfusion && (key === 'start_daemon' || key === 'run_wpgen')) {

@@ -20,6 +20,7 @@ fn test_load_integration_runtime_overview_extracts_source_and_sink_details() {
         models_root: temp_dir.path().join("project_models"),
         infra_root: temp_dir.path().join("project_infra"),
         connectors_root: temp_dir.path().join("shared_connectors"),
+        single_repo: false,
     };
 
     write_file(
@@ -119,6 +120,7 @@ fn test_load_integration_rule_overview_extracts_device_and_log_types() {
         models_root: temp_dir.path().join("project_models"),
         infra_root: temp_dir.path().join("project_infra"),
         connectors_root: temp_dir.path().join("shared_connectors"),
+        single_repo: false,
     };
 
     write_file(
@@ -177,6 +179,7 @@ fn test_load_wfusion_integration_rule_overview_extracts_wfs_and_wfl_counts() {
         models_root: temp_dir.path().join("project_models"),
         infra_root: temp_dir.path().join("project_infra"),
         connectors_root: temp_dir.path().join("shared_connectors"),
+        single_repo: false,
     };
 
     write_file(
@@ -196,7 +199,7 @@ fn test_load_wfusion_integration_rule_overview_extracts_wfs_and_wfl_counts() {
         "rule ssh_brute_force {}",
     );
 
-    let overview = load_integration_rule_overview_from_layout(SystemKind::Wfusion, &layout)
+    let overview = load_integration_rule_overview_from_layout(SystemKind::WfusionSec, &layout)
         .expect("load wfusion rule overview");
 
     assert!(overview.items.is_empty());
@@ -235,6 +238,7 @@ fn test_wfusion_rule_metadata_and_business_categories() {
         models_root: temp_dir.path().join("project_models"),
         infra_root: temp_dir.path().join("project_infra"),
         connectors_root: temp_dir.path().join("project_infra"),
+        single_repo: false,
     };
     let root = layout.models_root.join("models/rules/http");
     write_file(
@@ -254,7 +258,7 @@ fn test_wfusion_rule_metadata_and_business_categories() {
         "// @group: HTTP\n// @name: 请求关联\nrule join {}\n",
     );
 
-    let overview = load_integration_rule_overview_from_layout(SystemKind::Wfusion, &layout)
+    let overview = load_integration_rule_overview_from_layout(SystemKind::WfusionSec, &layout)
         .expect("load wfusion rules");
     assert_eq!(overview.association_rule_count, 4);
     let by_name = |name: &str| {

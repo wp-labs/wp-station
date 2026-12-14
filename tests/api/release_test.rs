@@ -82,3 +82,47 @@ async fn test_release_api_end_to_end_flow() {
     assert_eq!(validate_resp.status(), StatusCode::OK);
     cleanup_release(&actual_version).await;
 }
+
+#[actix_web::test]
+async fn test_release_detail_rejects_other_system() {
+    setup_db().await;
+    let app = test::init_service(
+        App::new()
+            .service(wp_station::api::create_release)
+            .service(wp_station::api::get_release_detail)
+            .service(wp_station::api::get_release_diff),
+    )
+    .await;
+    let create_req = test::TestRequest::post()
+        .uri("/api/releases")
+        .set_json(serde_json::json!({
+            "system": "wparse",
+            "pipeline": format!("pipeline-{}", rand_suffix()),
+            "note": "cross-system guard"
+        }))
+        .to_request();
+    let create_resp = test::call_service(&app, create_req).await;
+    assert_eq!(create_resp.status(), StatusCode::OK);
+    let release: serde_json::Value = test::read_body_json(create_resp).await;
+    let id = release["id"].as_i64().unwrap();
+
+    for suffix in ["", "/diff"] {
+        let request = test::TestRequest::get()
+            .uri(&format!(
+                "/api/releases/{}{}?system=wfusion-metrics",
+                id, suffix
+            ))
+            .to_request();
+        assert_eq!(
+            test::call_service(&app, request).await.status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    let detail = test::TestRequest::get()
+        .uri(&format!("/api/releases/{}?system=wparse", id))
+        .to_request();
+    let detail_response = test::call_service(&app, detail).await;
+    assert_eq!(detail_response.status(), StatusCode::OK);
+    let detail_body: serde_json::Value = test::read_body_json(detail_response).await;
+    cleanup_release(detail_body["version"].as_str().unwrap()).await;
+}

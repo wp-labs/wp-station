@@ -1,203 +1,473 @@
-//! Gitea 日常同步与发布 tag 逻辑。
+//! 版本分支提交、main 合并与发布 tag。
 
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use crate::constants::release::GROUP_DRAFT;
-use crate::db::ReleaseGroup;
+use crate::db::{
+    ReleaseGitTargetUpdate, ReleaseGroup, begin_release_git_target, find_all_releases,
+    find_release_git_targets, update_release_git_target,
+};
 use crate::error::AppError;
 use crate::server::Setting;
 use crate::utils::{ProjectArea, SystemKind, layout_for_system};
-use gitea::GiteaClient;
+use wp_git::GitClient;
 
-/// 获取下一个版本号，按 semver 自增 patch（`v1.0.0`, `v1.0.1`...）。
-pub async fn get_next_version() -> Result<String, AppError> {
-    use crate::db::find_all_releases;
-
-    let (releases, _) =
-        find_all_releases(Some(SystemKind::Wparse), 1, 1000, None, None, None, None).await?;
-    fn parse_semver(raw: &str) -> Option<(u32, u32, u32)> {
-        let trimmed = raw.strip_prefix('v').or_else(|| raw.strip_prefix('V'))?;
-        let mut parts = trimmed.split('.');
-        let major = parts.next()?.parse().ok()?;
-        let minor = parts.next()?.parse().ok()?;
-        let patch = parts.next()?.parse().ok()?;
-        if parts.next().is_some() {
-            return None;
-        }
-        Some((major, minor, patch))
-    }
-
-    if let Some((major, minor, patch)) = releases
-        .iter()
-        .filter(|r| r.release_group != GROUP_DRAFT)
-        .filter_map(|r| parse_semver(&r.version))
-        .max()
-    {
-        Ok(format!("v{}.{}.{}", major, minor, patch + 1))
-    } else {
-        Ok("v1.0.1".to_string())
-    }
+/// 版本序列仅由 Station 发布记录决定；远端已有同名 tag 时发布报错。
+pub async fn get_next_version_for_system(system: SystemKind) -> Result<String, AppError> {
+    let _workspace_lock = super::lock_workspace_git(system).await?;
+    get_next_version_for_system_locked(system).await
 }
 
-/// 推送代码到 git 并创建版本 tag（用于发布流程）。
+/// 调用方已持有工作区锁时计算版本，避免嵌套获取互斥锁。
+pub(crate) async fn get_next_version_for_system_locked(
+    system: SystemKind,
+) -> Result<String, AppError> {
+    let (releases, _) = find_all_releases(Some(system), 1, 1000, None, None, None, None).await?;
+    let versions = releases
+        .iter()
+        .filter(|release| release.release_group != GROUP_DRAFT)
+        .filter_map(|release| parse_semver(&release.version))
+        .collect::<Vec<_>>();
+
+    let next = versions
+        .into_iter()
+        .max()
+        .map(|(major, minor, patch)| (major, minor, patch.saturating_add(1)))
+        .unwrap_or((1, 0, 1));
+    Ok(format!("v{}.{}.{}", next.0, next.1, next.2))
+}
+
+/// 兼容旧调用：默认按 WParse 工作区计算版本号。
+pub async fn get_next_version() -> Result<String, AppError> {
+    get_next_version_for_system(SystemKind::Wparse).await
+}
+
+fn parse_semver(raw: &str) -> Option<(u32, u32, u32)> {
+    let value = raw.strip_prefix('v').or_else(|| raw.strip_prefix('V'))?;
+    let mut pieces = value.split('.');
+    let major = pieces.next()?.parse().ok()?;
+    let minor = pieces.next()?.parse().ok()?;
+    let patch = pieces.next()?.parse().ok()?;
+    pieces.next().is_none().then_some((major, minor, patch))
+}
+
+/// 将一次配置/规则修改只提交到 Station 本地版本分支。
+pub(super) fn sync_repository_to_branch(
+    client: &GitClient,
+    project_path: &Path,
+    commit_message: &str,
+    version: &str,
+    system: SystemKind,
+    area: ProjectArea,
+) -> Result<(), AppError> {
+    let repo = client.open(project_path).map_err(AppError::git)?;
+    let branch = repo
+        .raw_repo()
+        .raw_repo()
+        .head()
+        .ok()
+        .and_then(|head| head.shorthand().map(str::to_string));
+    if branch.as_deref() != Some(version) {
+        return Err(AppError::git(format!(
+            "当前 Git 分支与草稿版本不一致: system={}, area={}, expected={version}, actual={}",
+            system.as_ref(),
+            area.as_ref(),
+            branch.as_deref().unwrap_or("detached")
+        )));
+    }
+
+    let changed = repo
+        .status()
+        .map_err(AppError::git)?
+        .iter()
+        .any(|status| status.status.bits() != 0);
+    if changed {
+        repo.add_all().map_err(AppError::git)?;
+        repo.commit(commit_message).map_err(AppError::git)?;
+    }
+    info!(
+        "配置已提交到本地版本分支: system={}, area={}, version={}, changed={}",
+        system.as_ref(),
+        area.as_ref(),
+        version,
+        changed
+    );
+    Ok(())
+}
+
+/// 发布前把 Station 版本分支合并进 main，再创建并推送指向 main 的同版本 tag。
 pub async fn push_and_tag_release(
     version: &str,
     system: SystemKind,
     group: ReleaseGroup,
 ) -> Result<(), AppError> {
+    push_and_tag_release_internal(None, version, system, &[group]).await
+}
+
+/// 在一次工作区锁内完成发布涉及的全部仓库合并和打标。
+pub async fn push_and_tag_release_groups(
+    release_id: i32,
+    version: &str,
+    system: SystemKind,
+    groups: &[ReleaseGroup],
+) -> Result<(), AppError> {
+    push_and_tag_release_internal(Some(release_id), version, system, groups).await
+}
+
+async fn push_and_tag_release_internal(
+    release_id: Option<i32>,
+    version: &str,
+    system: SystemKind,
+    groups: &[ReleaseGroup],
+) -> Result<(), AppError> {
+    let _workspace_lock = super::lock_workspace_git(system).await?;
     let setting = Setting::load();
+    let client = super::build_git_client(&setting)?;
     let layout = layout_for_system(system).as_repo_layout();
-    let gitea_client = super::build_gitea_client(&setting)?;
-    let commit_message = format!("Release {}", version);
-    for (project_path, repo_label) in release_group_repo_targets(&layout, system, group) {
-        push_and_tag_single_repo(
-            &gitea_client,
-            &project_path,
-            version,
-            &commit_message,
-            &repo_label,
-        )?;
+    let mut seen_paths = BTreeSet::new();
+    let mut repositories = Vec::new();
+    for group in groups {
+        for (path, label) in repo_paths(&layout, system, *group) {
+            if seen_paths.insert(path.clone()) {
+                let alias = repo_alias(system, *group);
+                repositories.push((path, label, alias));
+            }
+        }
     }
 
+    if let Some(release_id) = release_id {
+        let sources = find_release_git_targets(release_id).await?;
+        for (path, _, alias) in &repositories {
+            let source = sources
+                .iter()
+                .find(|source| source.repo == *alias && source.phase == "DRAFT")
+                .ok_or_else(|| AppError::validation("草稿缺少远端提交快照，请先同步远端"))?;
+            let expected_main = source
+                .base_main_sha
+                .as_deref()
+                .ok_or_else(|| AppError::validation("草稿缺少远端 main 提交，请先同步远端"))?;
+            let expected_branch = source
+                .branch_sha
+                .as_deref()
+                .ok_or_else(|| AppError::validation("草稿缺少候选提交，请先同步远端"))?;
+            let repo = client.open(path).map_err(AppError::git)?;
+            repo.raw_repo().fetch_all().map_err(AppError::git)?;
+            if repo
+                .raw_repo()
+                .sync_remote_tag(version)
+                .map_err(AppError::git)?
+            {
+                return Err(AppError::validation(format!(
+                    "仓库 {alias} 已存在同名 tag {version}，请由运维维护远端标签"
+                )));
+            }
+            let raw = repo.raw_repo().raw_repo();
+            let actual_main = raw
+                .revparse_single("refs/remotes/origin/main")
+                .map_err(AppError::git)?
+                .id()
+                .to_string();
+            let actual_branch = raw
+                .revparse_single(&format!("refs/heads/{version}"))
+                .map_err(AppError::git)?
+                .id()
+                .to_string();
+            if actual_main != expected_main || actual_branch != expected_branch {
+                return Err(AppError::validation(format!(
+                    "仓库 {alias} 的远端或草稿内容已变化，请先同步远端并重新查看 diff"
+                )));
+            }
+        }
+        for (_, _, alias) in &repositories {
+            let source = sources.iter().find(|source| source.repo == *alias).unwrap();
+            begin_release_git_target(
+                release_id,
+                system,
+                alias,
+                version,
+                source.base_main_sha.as_deref(),
+                source.branch_sha.as_deref(),
+            )
+            .await
+            .map_err(AppError::from)?;
+        }
+    }
+
+    if let Err(error) = super::setup::prepare_release_branch(system, version).await {
+        for (_, _, alias) in &repositories {
+            record_git_target_failure(release_id, alias, &error, None, None).await;
+        }
+        return Err(error);
+    }
+
+    for (path, label, alias) in repositories {
+        merge_version_and_tag(release_id, alias, &client, &path, version, &label).await?;
+    }
     Ok(())
 }
 
-fn release_group_repo_targets(
+fn repo_alias(system: SystemKind, group: ReleaseGroup) -> &'static str {
+    match (system, group) {
+        (SystemKind::Wparse, ReleaseGroup::Models) => "wparse-models",
+        (SystemKind::Wparse, ReleaseGroup::Infra) => "wparse-infra",
+        (SystemKind::WfusionSec, _) => "wfusion-sec",
+        (SystemKind::WfusionMetrics, _) => "wfusion-ops",
+    }
+}
+
+fn repo_paths(
     layout: &crate::server::RepoLayout,
     system: SystemKind,
     group: ReleaseGroup,
-) -> Vec<(std::path::PathBuf, String)> {
-    match group {
-        ReleaseGroup::Models => vec![(
-            layout.models_root.clone(),
-            format!("system={}, area=models", system.as_ref()),
-        )],
-        ReleaseGroup::Infra => vec![(
-            layout.infra_root.clone(),
-            format!("system={}, area=infra", system.as_ref()),
-        )],
-    }
+) -> Vec<(PathBuf, String)> {
+    let (path, area) = match group {
+        ReleaseGroup::Models => (layout.models_root.clone(), "models"),
+        ReleaseGroup::Infra => (layout.infra_root.clone(), "infra"),
+    };
+    vec![(path, format!("system={}, area={area}", system.as_ref()))]
 }
 
-fn push_and_tag_single_repo(
-    gitea_client: &GiteaClient,
-    project_path: &Path,
+async fn merge_version_and_tag(
+    release_id: Option<i32>,
+    repo_alias: &str,
+    client: &GitClient,
+    path: &Path,
     version: &str,
-    commit_message: &str,
-    repo_label: &str,
+    label: &str,
 ) -> Result<(), AppError> {
-    info!(
-        "开始推送代码并创建 tag: repo={}, version={}",
-        repo_label, version
-    );
-
-    let local_repo = gitea_client
-        .open(project_path)
-        .map_err(|e| AppError::internal(format!("打开本地仓库失败: {}", e)))?;
-
-    let has_changes = local_repo
-        .status()
-        .map_err(|e| AppError::internal(format!("检查仓库状态失败: {}", e)))?
-        .iter()
-        .any(|status| status.status.bits() != 0);
-
-    if has_changes {
-        sync_named_repo_with_retry(gitea_client, project_path, commit_message, repo_label)?;
+    let expected_source = if let Some(release_id) = release_id {
+        find_release_git_targets(release_id)
+            .await?
+            .into_iter()
+            .find(|target| target.repo == repo_alias)
+            .map(|target| (target.base_main_sha, target.branch_sha))
     } else {
-        info!(
-            "仓库无未提交改动，跳过 commit/push: repo={}, version={}",
-            repo_label, version
-        );
-    }
-
-    let tags = local_repo
-        .list_tags()
-        .map_err(|e| AppError::internal(format!("读取标签失败: {}", e)))?;
-    if !tags.iter().any(|tag| tag == version) {
-        local_repo
-            .create_tag(version)
-            .map_err(|e| AppError::internal(format!("创建 tag 失败: {}", e)))?;
-    }
-    // 本地已存在 tag 也必须推送，避免它曾被单独创建或被远端删除后漏掉远端发布标签。
-    local_repo
-        .push_tag(version)
-        .map_err(|e| AppError::internal(format!("推送 tag 失败: {}", e)))?;
-    info!("Tag 推送成功: repo={}, version={}", repo_label, version);
-
-    Ok(())
-}
-
-/// 同步仓库到 Gitea，必要时先拉取远端再重试。
-pub(super) fn sync_repo_with_retry(
-    gitea_client: &GiteaClient,
-    project_path: &Path,
-    commit_message: &str,
-    system: SystemKind,
-    area: ProjectArea,
-) -> Result<(), AppError> {
-    let repo_label = format!("system={}, area={}", system.as_ref(), area.as_ref());
-    sync_named_repo_with_retry(gitea_client, project_path, commit_message, &repo_label)
-}
-
-/// 同步具名仓库到 Gitea，必要时先拉取远端再重试。
-pub(super) fn sync_named_repo_with_retry(
-    gitea_client: &GiteaClient,
-    project_path: &Path,
-    commit_message: &str,
-    repo_label: &str,
-) -> Result<(), AppError> {
-    match gitea_client.add_commit_push(commit_message, project_path) {
-        Ok(_) => {
-            info!("配置同步到 Gitea 成功: {}", repo_label);
-            Ok(())
+        None
+    };
+    let repo = match client.open(path) {
+        Ok(repo) => repo,
+        Err(error) => {
+            let app_error = AppError::git(error);
+            record_git_target_failure(release_id, repo_alias, &app_error, None, None).await;
+            return Err(app_error);
         }
-        Err(e) => {
-            let error_msg = e.to_string();
-            if error_msg.contains("NotFastForward") || error_msg.contains("not present locally") {
-                info!("检测到远程有新提交，开始拉取后重试推送: {}", repo_label);
-                match gitea_client.open(project_path) {
-                    Ok(local_repo) => match local_repo.pull() {
-                        Ok(_) => match gitea_client.add_commit_push(commit_message, project_path) {
-                            Ok(_) => {
-                                info!("配置同步到 Gitea 成功: {}", repo_label);
-                                Ok(())
-                            }
-                            Err(retry_err) => {
-                                let message = format!(
-                                    "重新推送到 Gitea 失败: {}, error={}",
-                                    repo_label, retry_err
-                                );
-                                warn!("{}", message);
-                                Err(AppError::git(message))
-                            }
-                        },
-                        Err(pull_err) => {
-                            let message =
-                                format!("拉取远程更改失败: {}, error={}", repo_label, pull_err);
-                            warn!("{}", message);
-                            Err(AppError::git(message))
-                        }
-                    },
-                    Err(open_err) => {
-                        let message =
-                            format!("打开本地仓库失败: {}, error={}", repo_label, open_err);
-                        warn!("{}", message);
-                        Err(AppError::git(message))
-                    }
-                }
-            } else if error_msg.contains("current tip is not the first parent")
-                || error_msg.contains("failed to create commit")
-            {
-                info!(
-                    "仓库无有效文件变更，跳过同步: {}, message={}",
-                    repo_label, error_msg
-                );
-                Ok(())
-            } else {
-                let message = format!("同步配置到 Gitea 失败: {}, error={}", repo_label, e);
-                warn!("{}", message);
-                Err(AppError::git(message))
+    };
+    let mut main_sha: Option<String> = None;
+    let mut tag_sha: Option<String> = None;
+    let result = async {
+        repo.raw_repo().fetch_all().map_err(|error| {
+            AppError::git(format!("发布前拉取远端失败: repo={label}, error={error}"))
+        })?;
+        if repo
+            .raw_repo()
+            .sync_remote_tag(version)
+            .map_err(AppError::git)?
+        {
+            return Err(AppError::validation(format!(
+                "仓库 {repo_alias} 已存在同名 tag {version}，发布已停止，请由运维维护远端标签"
+            )));
+        }
+        if let Some((Some(expected_main), Some(_expected_branch))) = &expected_source {
+            let raw = repo.raw_repo().raw_repo();
+            let remote_main = raw
+                .revparse_single("refs/remotes/origin/main")
+                .map_err(AppError::git)?
+                .id()
+                .to_string();
+            if &remote_main != expected_main {
+                return Err(AppError::validation(format!(
+                    "仓库 {repo_alias} 的待发布提交已变化，请同步远端并重新查看 diff"
+                )));
             }
         }
+        repo.raw_repo()
+            .fast_forward_main_from_origin()
+            .map_err(|error| {
+                AppError::git(format!("发布前同步 main 失败: repo={label}, error={error}"))
+            })?;
+        repo.raw_repo()
+            .ensure_version_branch(version)
+            .map_err(|error| {
+                AppError::git(format!("更新版本分支失败: repo={label}, error={error}"))
+            })?;
+
+        let raw = repo.raw_repo().raw_repo();
+        let base_main_sha = raw
+            .find_reference("refs/heads/main")
+            .map_err(AppError::git)?
+            .target()
+            .ok_or_else(|| AppError::git("refs/heads/main 缺少目标提交"))?
+            .to_string();
+        let branch_sha = raw
+            .find_reference(&format!("refs/heads/{version}"))
+            .map_err(AppError::git)?
+            .target()
+            .ok_or_else(|| AppError::git(format!("版本分支缺少目标提交: version={version}")))?
+            .to_string();
+        if let Some(release_id) = release_id {
+            update_release_git_target(
+                release_id,
+                repo_alias,
+                ReleaseGitTargetUpdate {
+                    phase: "PREPARED",
+                    base_main_sha: Some(&base_main_sha),
+                    branch_sha: Some(&branch_sha),
+                    final_main_sha: None,
+                    tag_sha: None,
+                    error_message: None,
+                    completed: false,
+                },
+            )
+            .await
+            .map_err(AppError::from)?;
+        }
+
+        repo.raw_repo()
+            .merge_branch_into("main", version)
+            .map_err(|error| {
+                AppError::git(format!(
+                    "合并版本分支到 main 失败: repo={label}, error={error}"
+                ))
+            })?;
+        let main_commit = raw
+            .find_reference("refs/heads/main")
+            .and_then(|reference| reference.peel_to_commit())
+            .map_err(AppError::git)?;
+        let main_commit_sha = main_commit.id().to_string();
+        main_sha = Some(main_commit_sha.clone());
+
+        if let Some(release_id) = release_id {
+            update_release_git_target(
+                release_id,
+                repo_alias,
+                ReleaseGitTargetUpdate {
+                    phase: "MAIN_PUSHING",
+                    base_main_sha: None,
+                    branch_sha: None,
+                    final_main_sha: Some(&main_commit_sha),
+                    tag_sha: None,
+                    error_message: None,
+                    completed: false,
+                },
+            )
+            .await
+            .map_err(AppError::from)?;
+        }
+        repo.raw_repo().push_main().map_err(|error| {
+            AppError::git(format!("推送 main 失败: repo={label}, error={error}"))
+        })?;
+        if let Some(release_id) = release_id {
+            update_release_git_target(
+                release_id,
+                repo_alias,
+                ReleaseGitTargetUpdate {
+                    phase: "MAIN_PUSHED",
+                    base_main_sha: None,
+                    branch_sha: None,
+                    final_main_sha: Some(&main_commit_sha),
+                    tag_sha: None,
+                    error_message: None,
+                    completed: false,
+                },
+            )
+            .await
+            .map_err(AppError::from)?;
+        }
+        repo.raw_repo()
+            .ensure_tag_at(version, main_commit.id())
+            .map_err(|error| {
+                AppError::git(format!("创建发布 tag 失败: repo={label}, error={error}"))
+            })?;
+        tag_sha = Some(main_commit_sha.clone());
+        if let Some(release_id) = release_id {
+            update_release_git_target(
+                release_id,
+                repo_alias,
+                ReleaseGitTargetUpdate {
+                    phase: "TAG_PUSHING",
+                    base_main_sha: None,
+                    branch_sha: None,
+                    final_main_sha: Some(&main_commit_sha),
+                    tag_sha: Some(&main_commit_sha),
+                    error_message: None,
+                    completed: false,
+                },
+            )
+            .await
+            .map_err(AppError::from)?;
+        }
+        if let Err(error) = repo.push_tag(version) {
+            if let Ok(mut tag) = raw.find_reference(&format!("refs/tags/{version}")) {
+                let _ = tag.delete();
+            }
+            return Err(AppError::git(format!(
+                "推送发布 tag 失败: repo={label}, error={error}"
+            )));
+        }
+        if let Some(release_id) = release_id {
+            update_release_git_target(
+                release_id,
+                repo_alias,
+                ReleaseGitTargetUpdate {
+                    phase: "TAG_PUSHED",
+                    base_main_sha: None,
+                    branch_sha: None,
+                    final_main_sha: Some(&main_commit_sha),
+                    tag_sha: Some(&main_commit_sha),
+                    error_message: None,
+                    completed: true,
+                },
+            )
+            .await
+            .map_err(AppError::from)?;
+        }
+        info!("发布版本已合并到 main 并打 tag: repo={label}, version={version}");
+        Ok::<(), AppError>(())
+    }
+    .await;
+
+    if let (Some(release_id), Err(error)) = (release_id, &result) {
+        record_git_target_failure(
+            Some(release_id),
+            repo_alias,
+            error,
+            main_sha.as_deref(),
+            tag_sha.as_deref(),
+        )
+        .await;
+    }
+    result
+}
+
+async fn record_git_target_failure(
+    release_id: Option<i32>,
+    repo_alias: &str,
+    error: &AppError,
+    main_sha: Option<&str>,
+    tag_sha: Option<&str>,
+) {
+    let Some(release_id) = release_id else {
+        return;
+    };
+    if let Err(record_error) = update_release_git_target(
+        release_id,
+        repo_alias,
+        ReleaseGitTargetUpdate {
+            phase: "FAILED",
+            base_main_sha: None,
+            branch_sha: None,
+            final_main_sha: main_sha,
+            tag_sha,
+            error_message: Some(&error.to_string()),
+            completed: true,
+        },
+    )
+    .await
+    {
+        warn!(
+            "记录发布 Git 失败阶段失败: release_id={}, repo={}, error={}",
+            release_id, repo_alias, record_error
+        );
     }
 }

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -12,6 +13,7 @@ use wp_station::utils::{PublishPayload, SystemKind, WfusionService};
 
 struct MockHttpServer {
     addr: SocketAddr,
+    requests: Arc<Mutex<Vec<String>>>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     handle: JoinHandle<()>,
 }
@@ -23,6 +25,8 @@ impl MockHttpServer {
             .expect("bind mock listener");
         let addr = listener.local_addr().expect("mock listener addr");
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let recorded_requests = requests.clone();
 
         let handle = tokio::spawn(async move {
             loop {
@@ -34,6 +38,7 @@ impl MockHttpServer {
                             Err(_) => break,
                         };
                         let routes = routes.clone();
+                        let recorded_requests = recorded_requests.clone();
                         tokio::spawn(async move {
                             let mut buffer = [0u8; 8192];
                             let size = socket.read(&mut buffer).await.unwrap_or(0);
@@ -42,6 +47,10 @@ impl MockHttpServer {
                             }
 
                             let request = String::from_utf8_lossy(&buffer[..size]);
+                            recorded_requests
+                                .lock()
+                                .expect("lock mock request capture")
+                                .push(request.to_string());
                             let path = request
                                 .lines()
                                 .next()
@@ -67,6 +76,7 @@ impl MockHttpServer {
 
         Self {
             addr,
+            requests,
             shutdown_tx: Some(shutdown_tx),
             handle,
         }
@@ -74,6 +84,13 @@ impl MockHttpServer {
 
     fn port(&self) -> i32 {
         self.addr.port() as i32
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .expect("lock mock request capture")
+            .clone()
     }
 }
 
@@ -89,7 +106,7 @@ impl Drop for MockHttpServer {
 fn mock_device(ip: &str, port: i32) -> Device {
     Device {
         id: 1,
-        system: SystemKind::Wfusion.as_ref().to_string(),
+        system: SystemKind::WfusionSec.as_ref().to_string(),
         name: Some("wfusion-test".to_string()),
         ip: ip.to_string(),
         port,
@@ -153,7 +170,6 @@ async fn test_wfusion_publish_supports_immediate_apply_response() {
             &device,
             PublishPayload {
                 version: "1.2.3".to_string(),
-                release_group: "models".to_string(),
             },
         )
         .await
@@ -165,6 +181,13 @@ async fn test_wfusion_publish_supports_immediate_apply_response() {
     assert_eq!(
         result.message.as_deref(),
         Some("result=applied, update=true, current_version=1.2.3, resolved_tag=v1.2.3")
+    );
+    let request = server.requests().pop().expect("publish request captured");
+    let request_body = request.split_once("\r\n\r\n").unwrap().1;
+    assert!(request_body.contains("\"version\":\"1.2.3\""));
+    assert!(
+        !request_body.contains("\"group\""),
+        "WFusion 单仓库发布请求不能传 models/infra 分组"
     );
 }
 
@@ -184,7 +207,6 @@ async fn test_wfusion_publish_treats_restart_required_as_completed_result() {
             &device,
             PublishPayload {
                 version: "1.2.3".to_string(),
-                release_group: "infra".to_string(),
             },
         )
         .await
@@ -217,7 +239,6 @@ async fn test_wfusion_publish_rejects_response_with_error_field() {
             &device,
             PublishPayload {
                 version: "1.2.3".to_string(),
-                release_group: "infra".to_string(),
             },
         )
         .await

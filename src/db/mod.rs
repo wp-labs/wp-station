@@ -6,10 +6,11 @@ pub mod assist_task;
 pub mod device;
 pub mod pool;
 pub mod release;
+pub mod release_git_target;
 pub mod release_restore;
 pub mod rule_type;
 pub mod sandbox;
-pub mod user;
+pub mod workspace_git;
 
 // 导出类型定义
 pub use assist_task::{
@@ -21,6 +22,10 @@ pub use release::{
     ReleaseTargetStatus, ReleaseTargetUpdate, create_release_targets,
     find_device_previous_success_version, find_due_release_targets,
     find_release_targets_by_release, find_running_release_ids, update_release_target,
+};
+pub use release_git_target::{
+    ReleaseGitTarget, ReleaseGitTargetUpdate, begin_release_git_target, find_release_git_targets,
+    record_draft_git_source, update_release_git_target,
 };
 pub use release_restore::{
     NewRestoreJob, ReleaseRestoreJob, RestoreJobCreateOutcome, RestoreJobStatus, RestoreJobUpdate,
@@ -34,7 +39,11 @@ pub use sandbox::{
     find_sandbox_run_by_task_id, insert_sandbox_run_record, list_sandbox_runs_by_release,
     update_sandbox_run_record,
 };
-pub use user::{NewUser, UpdateUser, User};
+pub use workspace_git::{
+    WorkspaceGitSyncState, find_workspace_git_sync_states, record_workspace_git_sync_failure,
+    record_workspace_git_sync_success, release_workspace_git_lock, renew_workspace_git_lock,
+    try_acquire_workspace_git_lock,
+};
 
 // 导出 device 函数
 pub use device::{
@@ -49,12 +58,6 @@ pub use release::{
     find_latest_passed_release, find_latest_successful_release_by_group,
     find_previous_successful_release_by_group, find_release_by_id, find_releases_by_system,
     touch_release_as_draft, update_release_group, update_release_pipeline, update_release_status,
-};
-
-// 导出 user 函数
-pub use user::{
-    change_user_password, create_user, delete_user, find_user_by_id, find_user_by_username,
-    find_users_page, reset_user_password, update_user, update_user_status,
 };
 
 // 导出 assist_task 函数

@@ -8,6 +8,10 @@ mod m20260917_000002_create_release_restore_jobs;
 mod m20260920_000001_add_active_restore_system_index;
 mod m20261014_000001_create_knowledge_sync_runs;
 mod m20261116_000001_create_agent_sync_runs;
+mod m20261208_000001_migrate_wfusion_workspace;
+mod m20261208_000002_create_release_git_targets;
+mod m20261208_000003_create_workspace_git_state;
+mod m20261211_000001_remove_user_management;
 
 pub use entity::*;
 
@@ -22,6 +26,10 @@ impl MigratorTrait for Migrator {
             Box::new(m20260920_000001_add_active_restore_system_index::Migration),
             Box::new(m20261014_000001_create_knowledge_sync_runs::Migration),
             Box::new(m20261116_000001_create_agent_sync_runs::Migration),
+            Box::new(m20261208_000001_migrate_wfusion_workspace::Migration),
+            Box::new(m20261208_000002_create_release_git_targets::Migration),
+            Box::new(m20261208_000003_create_workspace_git_state::Migration),
+            Box::new(m20261211_000001_remove_user_management::Migration),
         ]
     }
 }

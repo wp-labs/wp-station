@@ -137,7 +137,9 @@ fn summarize_sources(
 ) -> Result<Vec<IntegrationRuntimeItem>, AppError> {
     let mut items = match system {
         SystemKind::Wparse => summarize_wparse_sources(source_dir, meta_map)?,
-        SystemKind::Wfusion => summarize_wfusion_sources(source_dir, meta_map)?,
+        SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
+            summarize_wfusion_sources(source_dir, meta_map)?
+        }
     };
 
     items.sort_by(|left, right| {
@@ -326,8 +328,8 @@ fn preferred_non_empty<'a>(values: &[&'a str]) -> &'a str {
 
 fn infer_system_from_layout(layout: &RepoLayout) -> SystemKind {
     let models_root = layout.models_root.to_string_lossy();
-    if models_root.contains("wfusion__models") {
-        SystemKind::Wfusion
+    if models_root.contains("wfusion-sec") || models_root.contains("wfusion-metrics") {
+        SystemKind::WfusionSec
     } else {
         SystemKind::Wparse
     }

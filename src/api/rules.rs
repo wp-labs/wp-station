@@ -54,7 +54,7 @@ pub async fn create_rule_file(
 pub async fn delete_rule_file(
     query: web::Query<DeleteRuleFileQuery>,
 ) -> Result<HttpResponse, AppError> {
-    // 删除后还需要由 server 层继续处理 Gitea 同步和草稿刷新。
+    // 删除后还需要由 server 层继续处理 Git 版本分支同步和草稿刷新。
     delete_rule_file_logic(query.system, query.rule_type, query.file.clone()).await?;
 
     Ok(HttpResponse::NoContent().finish())

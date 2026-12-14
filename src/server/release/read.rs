@@ -108,7 +108,6 @@ pub async fn get_release_detail_logic(id: i32) -> Result<ReleaseDetailResponse, 
         None => return Err(AppError::NotFound("发布记录不存在".to_string())),
     };
     let restore_job = find_restore_job_by_target_release(id).await?;
-
     let targets = latest_target_per_device_group(find_release_targets_by_release(id).await?);
     let device_ids: Vec<i32> = targets.iter().map(|t| t.device_id).collect();
     let devices = find_devices_by_ids(&device_ids).await?;

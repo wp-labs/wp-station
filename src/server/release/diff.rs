@@ -1,16 +1,16 @@
 //! 发布差异计算逻辑。
 //!
-//! 负责按发布范围读取 Gitea diff，并把结果整理为前端可直接展示的结构。
+//! 负责按发布范围读取 Git diff，并把结果整理为前端可直接展示的结构。
 
 use std::path::Path;
 
-use crate::constants::{gitea::REPO_BASELINE_TAG, release::GROUP_DRAFT};
+use crate::constants::{git::REPO_BASELINE_TAG, release::GROUP_DRAFT};
 use crate::db::{
     Release, ReleaseGroup, find_latest_successful_release_by_group,
-    find_previous_successful_release_by_group, find_release_by_id,
+    find_previous_successful_release_by_group, find_release_by_id, find_release_git_targets,
 };
 use crate::error::AppError;
-use crate::server::Setting;
+use crate::server::{Setting, sync::build_git_client};
 use crate::utils::{SystemKind, layout_for_system};
 
 use super::stage::parse_release_status;
@@ -63,8 +63,30 @@ pub async fn get_release_diff_logic(
         .take(limit)
         .collect::<Vec<_>>();
     let loaded_count = offset.saturating_add(files.len());
+    let mut conflicts = Vec::new();
+    if release.release_group == GROUP_DRAFT {
+        let system = release_system(&release)?;
+        let layout = layout_for_system(system);
+        let client = build_git_client(&Setting::load())?;
+        let paths = if system.is_wfusion() {
+            vec![("models", layout.models_root)]
+        } else {
+            vec![("models", layout.models_root), ("infra", layout.infra_root)]
+        };
+        for (area, path) in paths {
+            let repo = client.open(&path).map_err(AppError::git)?;
+            if repo
+                .raw_repo()
+                .check_version_branch_merge(&release.version)
+                .is_err()
+            {
+                conflicts.push(area.to_string());
+            }
+        }
+    }
 
     Ok(ReleaseDiffResponse {
+        conflicts,
         groups: diff_groups.into_iter().map(|group| group.summary).collect(),
         files,
         stats: merged_stats,
@@ -96,7 +118,7 @@ async fn collect_release_diff_groups_for_release(
     let release_status = parse_release_status(release)?;
     let system = release_system(release)?;
     if release_status == ReleaseStatus::WAIT {
-        return collect_draft_diff_groups(system).await;
+        return collect_draft_diff_groups(system, release).await;
     }
 
     let mut groups = Vec::new();
@@ -120,11 +142,14 @@ async fn collect_release_diff_groups_for_release(
 /// 草稿发布场景下收集 models / infra 两个固定分组的差异。
 async fn collect_draft_diff_groups(
     system: SystemKind,
+    release: &Release,
 ) -> Result<Vec<ReleaseDiffGroupData>, AppError> {
     let models_diff =
-        collect_release_diff_for_group(system, ReleaseGroup::Models.as_ref(), None, None).await?;
+        collect_release_diff_for_group(system, ReleaseGroup::Models.as_ref(), None, Some(release))
+            .await?;
     let infra_diff =
-        collect_release_diff_for_group(system, ReleaseGroup::Infra.as_ref(), None, None).await?;
+        collect_release_diff_for_group(system, ReleaseGroup::Infra.as_ref(), None, Some(release))
+            .await?;
     Ok(vec![models_diff, infra_diff])
 }
 
@@ -135,20 +160,10 @@ async fn collect_release_diff_for_group(
     target_version: Option<&str>,
     current_release: Option<&Release>,
 ) -> Result<ReleaseDiffGroupData, AppError> {
-    use gitea::{GiteaClient, GiteaConfig};
-
     let parsed_group = ReleaseGroup::parse(release_group)?;
     let setting = Setting::load();
     let layout = layout_for_system(system).as_repo_layout();
-
-    let gitea_config = GiteaConfig::new(
-        setting.gitea.base_url.clone(),
-        setting.gitea.username.clone(),
-        setting.gitea.password.clone(),
-    )
-    .with_branch("main".to_string());
-
-    let gitea_client = GiteaClient::new(gitea_config).map_err(AppError::git)?;
+    let git_client = build_git_client(&setting)?;
     let repo_targets = match parsed_group {
         ReleaseGroup::Models => vec![layout.models_root],
         ReleaseGroup::Infra => vec![layout.infra_root],
@@ -160,16 +175,76 @@ async fn collect_release_diff_for_group(
         }
         None => find_latest_successful_release_by_group(system, release_group).await?,
     };
-    let previous_version = previous_release.as_ref().map(|rel| rel.version.clone());
-    let baseline_version = previous_version.as_deref().unwrap_or(REPO_BASELINE_TAG);
+    let previous_version = previous_release
+        .as_ref()
+        .map(|rel| rel.version.clone())
+        .unwrap_or_else(|| REPO_BASELINE_TAG.to_string());
+    let baseline_version = previous_version.as_str();
+    let repo_alias = match (system, parsed_group) {
+        (SystemKind::Wparse, ReleaseGroup::Models) => "wparse-models",
+        (SystemKind::Wparse, ReleaseGroup::Infra) => "wparse-infra",
+        (SystemKind::WfusionSec, _) => "wfusion-sec",
+        (SystemKind::WfusionMetrics, _) => "wfusion-ops",
+    };
+    let previous_sha = if let Some(previous) = &previous_release {
+        find_release_git_targets(previous.id)
+            .await?
+            .into_iter()
+            .find(|target| target.repo == repo_alias)
+            .and_then(|target| target.final_main_sha)
+    } else {
+        None
+    };
+    let current_sha = if let Some(current) = current_release {
+        find_release_git_targets(current.id)
+            .await?
+            .into_iter()
+            .find(|target| target.repo == repo_alias)
+            .and_then(|target| {
+                if target_version.is_some() {
+                    target.final_main_sha
+                } else {
+                    target.branch_sha
+                }
+            })
+    } else {
+        None
+    };
 
     let mut merged_files = Vec::new();
     for project_path in repo_targets {
-        let diff_result = if let Some(target_version) = target_version {
-            gitea_client.diff_between_tags(&project_path, baseline_version, target_version)
+        let repo = git_client.open(&project_path).map_err(AppError::git)?;
+        // 新发布使用数据库记录的提交 SHA；旧发布没有 SHA 时才回退到 tag。
+        let base_ref = if target_version.is_none() {
+            current_sha.clone().or_else(|| {
+                current_release.map(|release| format!("refs/heads/{}", release.version))
+            })
         } else {
-            gitea_client.diff_tag_to_head(&project_path, baseline_version)
+            previous_sha.clone().or_else(|| {
+                if previous_release.is_some() {
+                    Some(format!("refs/tags/{baseline_version}"))
+                } else if repo
+                    .raw_repo()
+                    .raw_repo()
+                    .revparse_single("refs/station/local-baseline")
+                    .is_ok()
+                {
+                    Some("refs/station/local-baseline".to_string())
+                } else {
+                    None
+                }
+            })
         };
+        let target_ref = if target_version.is_some() {
+            current_sha
+                .clone()
+                .or_else(|| target_version.map(|v| format!("refs/tags/{v}")))
+        } else {
+            Some("refs/remotes/origin/main".to_string())
+        };
+        let diff_result = repo
+            .raw_repo()
+            .diff_commit_trees(base_ref.as_deref(), target_ref.as_deref().unwrap_or("HEAD"));
 
         let diff_result = diff_result.map_err(|error| {
             AppError::git(format!(
@@ -181,7 +256,11 @@ async fn collect_release_diff_for_group(
                 error
             ))
         })?;
-        merged_files.extend(diff_result.files);
+        merged_files.extend(filter_workspace_group_files(
+            diff_result.files,
+            system,
+            parsed_group,
+        ));
     }
 
     let files = filter_release_diff_files(merged_files)
@@ -201,12 +280,53 @@ async fn collect_release_diff_for_group(
             release_group: release_group.to_string(),
             title: crate::constants::release::group_title(parsed_group.as_ref()).to_string(),
             current_version: target_version.unwrap_or(GROUP_DRAFT).to_string(),
-            previous_version,
+            previous_version: Some(if target_version.is_none() {
+                "远端 main".to_string()
+            } else {
+                previous_version
+            }),
             stats,
             total_files: files.len(),
         },
         files,
     })
+}
+
+/// WFusion 使用同一个 Git 仓库，但发布分组仍按逻辑目录独立展示 diff。
+fn filter_workspace_group_files(
+    files: Vec<wp_git::FileDiffInfo>,
+    system: SystemKind,
+    group: ReleaseGroup,
+) -> Vec<wp_git::FileDiffInfo> {
+    if !system.is_wfusion() {
+        return files;
+    }
+    files
+        .into_iter()
+        .filter(|file| {
+            let path = file.file_path.as_str();
+            let in_group = match group {
+                ReleaseGroup::Models => path.starts_with("models/"),
+                ReleaseGroup::Infra => {
+                    path.starts_with("conf/")
+                        || path.starts_with("connectors/")
+                        || path.starts_with("topology/")
+                }
+            };
+            in_group
+                || file
+                    .old_path
+                    .as_deref()
+                    .is_some_and(|old_path| match group {
+                        ReleaseGroup::Models => old_path.starts_with("models/"),
+                        ReleaseGroup::Infra => {
+                            old_path.starts_with("conf/")
+                                || old_path.starts_with("connectors/")
+                                || old_path.starts_with("topology/")
+                        }
+                    })
+        })
+        .collect()
 }
 
 /// 判断某个文件路径是否应从发布 diff 中过滤掉。
@@ -231,7 +351,7 @@ fn should_ignore_release_diff_path(path: &str) -> bool {
 }
 
 /// 过滤不需要展示给前端的 diff 文件项。
-fn filter_release_diff_files(files: Vec<gitea::FileDiffInfo>) -> Vec<gitea::FileDiffInfo> {
+fn filter_release_diff_files(files: Vec<wp_git::FileDiffInfo>) -> Vec<wp_git::FileDiffInfo> {
     files
         .into_iter()
         .filter(|file| {

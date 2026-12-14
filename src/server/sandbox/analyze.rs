@@ -77,7 +77,7 @@ pub fn analyse_generator_result(
     let generated_re = match system {
         SystemKind::Wparse => Regex::new(r"generated\s*=\s*(\d+)").unwrap(),
         // 发送日志同时包含 Generated / Sent 时，只统计实际发送条数。
-        SystemKind::Wfusion => {
+        SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
             let sent = Regex::new(r"(?i)sent\s+(\d+)\s+events").unwrap();
             if sent.is_match(&content) {
                 sent
@@ -120,11 +120,15 @@ pub fn analyse_runtime_output(
         SystemKind::Wparse => {
             collect_output_checks(project_dir).map_err(|err| StageError::new(err.to_string()))?
         }
-        SystemKind::Wfusion => collect_wfusion_output_checks(project_dir)?,
+        SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
+            collect_wfusion_output_checks(project_dir)?
+        }
     };
     let success_output_path = match system {
         SystemKind::Wparse => project_dir.join("data/out_dat/all.json"),
-        SystemKind::Wfusion => resolve_wfusion_success_output_path(project_dir),
+        SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
+            resolve_wfusion_success_output_path(project_dir)
+        }
     };
     let monitor_output_path = project_dir.join("data/out_dat/metrics.ndjson");
     let output_count = count_file_lines(&success_output_path).map_err(|err| {
@@ -190,7 +194,7 @@ pub fn analyse_runtime_output(
         log_lines.push(format!("结果: {} 行（成功输出数据）", metrics.output_count));
         log_lines.push(String::new());
     }
-    if matches!(system, SystemKind::Wfusion) {
+    if system.is_wfusion() {
         log_lines.push("$ cat data/out_dat/metrics.ndjson | wc -l".to_string());
         log_lines.push(format!("结果: {} 行（监控输出数据）", monitor_count));
         log_lines.push(String::new());
@@ -211,7 +215,7 @@ pub fn analyse_runtime_output(
                 .all(|item| item.is_empty)
                 && metrics.output_count >= expected_success
         }
-        SystemKind::Wfusion => {
+        SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
             output_checks
                 .iter()
                 .filter(|item| item.affects_pass)
@@ -451,14 +455,14 @@ fn resolve_wfusion_success_output_path(project_dir: &Path) -> std::path::PathBuf
 fn daemon_name(system: SystemKind) -> &'static str {
     match system {
         SystemKind::Wparse => "wparse",
-        SystemKind::Wfusion => "wfusion",
+        SystemKind::WfusionSec | SystemKind::WfusionMetrics => "wfusion",
     }
 }
 
 fn generator_name(system: SystemKind) -> &'static str {
     match system {
         SystemKind::Wparse => "wpgen",
-        SystemKind::Wfusion => "wfgen",
+        SystemKind::WfusionSec | SystemKind::WfusionMetrics => "wfgen",
     }
 }
 

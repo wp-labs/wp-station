@@ -208,8 +208,8 @@ fn import_layout_system(dir: &Path, target: SystemKind) -> Option<SystemKind> {
         return Some(target);
     }
     let other = match target {
-        SystemKind::Wparse => SystemKind::Wfusion,
-        SystemKind::Wfusion => SystemKind::Wparse,
+        SystemKind::Wparse => SystemKind::WfusionSec,
+        SystemKind::WfusionSec | SystemKind::WfusionMetrics => SystemKind::Wparse,
     };
     has_split_import_dirs(dir, other).then_some(other)
 }
@@ -257,7 +257,7 @@ fn normalize_import_root(dir: &Path, system: SystemKind) -> Result<PathBuf, AppE
 
     let models_repo = repo_name(system, ProjectArea::Models);
     let infra_repo = repo_name(system, ProjectArea::Infra);
-    let normalized = dir.join("__normalized_default_configs");
+    let normalized = dir.join("__normalized_project");
     fs::create_dir_all(&normalized).map_err(AppError::internal)?;
     if dir.join(models_repo).join(DIR_MODELS).is_dir() {
         super::copy_named_entry(&dir.join(models_repo), &normalized, DIR_MODELS)?;

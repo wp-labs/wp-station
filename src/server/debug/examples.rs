@@ -1,10 +1,10 @@
 //! 调试示例库。
 //!
-//! 示例直接读取双系统的 `default_configs/*/models`，不依赖运行中的 Gitea 工作区。
+//! 示例从当前工作区的 models 仓库读取，不会为缺失规则补充默认文件。
 
+use crate::constants::project::DIR_MODELS;
 use crate::error::AppError;
-use crate::server::Setting;
-use crate::utils::SystemKind;
+use crate::utils::{SystemKind, layout_for_system};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -30,19 +30,14 @@ pub struct DebugExample {
     pub scenario_code: String,
 }
 
-/// 从指定系统的默认 models 目录加载调试示例。
+/// 从指定工作区的 models 仓库加载调试示例。
 pub fn load_debug_examples(system: SystemKind) -> Result<Vec<DebugExample>, AppError> {
-    let system_dir = match system {
-        SystemKind::Wparse => "wparse",
-        SystemKind::Wfusion => "wfusion",
-    };
-    let models_root = Setting::workspace_root()
-        .join("default_configs")
-        .join(system_dir)
-        .join("models");
+    let models_root = layout_for_system(system).models_root.join(DIR_MODELS);
     match system {
         SystemKind::Wparse => load_wparse_examples(&models_root),
-        SystemKind::Wfusion => load_wfusion_examples(&models_root),
+        SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
+            load_wfusion_examples(&models_root, system)
+        }
     }
 }
 
@@ -84,7 +79,10 @@ fn load_wparse_examples(models_root: &Path) -> Result<Vec<DebugExample>, AppErro
     Ok(examples)
 }
 
-fn load_wfusion_examples(models_root: &Path) -> Result<Vec<DebugExample>, AppError> {
+fn load_wfusion_examples(
+    models_root: &Path,
+    system: SystemKind,
+) -> Result<Vec<DebugExample>, AppError> {
     let scenarios_root = models_root.join("scenarios");
     if !scenarios_root.exists() {
         return Ok(Vec::new());
@@ -119,7 +117,7 @@ fn load_wfusion_examples(models_root: &Path) -> Result<Vec<DebugExample>, AppErr
             .to_string();
         examples.push(DebugExample {
             name,
-            system: SystemKind::Wfusion,
+            system,
             sample_data: scenario_to_ndjson(&scenario_code),
             wpl_code: String::new(),
             oml_code: String::new(),
@@ -202,7 +200,7 @@ fn resolve_wfusion_reference(
         .and_then(Path::file_name)
         .unwrap_or_default();
 
-    // default_configs 的场景引用沿用逻辑目录，真实文件按同名规则组归档。
+    // 场景引用优先按规则组目录解析，兼容仓库中的扁平文件布局。
     let grouped = models_root.join(category).join(group_name).join(file_name);
     if grouped.is_file() {
         return grouped;

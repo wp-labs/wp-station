@@ -8,7 +8,7 @@ use crate::constants::device::CREATE_DEVICE_CONNECT_TIMEOUT_SECONDS;
 use crate::db::device::Device;
 use crate::db::{DeviceStatus, update_device_runtime_state, update_device_status};
 use crate::error::AppError;
-use crate::utils::{SystemKind, WarpParseService, WfusionService};
+use crate::utils::{WarpParseService, WfusionService};
 
 use super::CreateDeviceRequest;
 
@@ -38,7 +38,7 @@ pub(super) async fn validate_device_reachable_after_create(
         updated_at: now,
     };
 
-    if matches!(req.system, SystemKind::Wfusion) {
+    if req.system.is_wfusion() {
         let service = WfusionService::with_timeout(Duration::from_secs(
             CREATE_DEVICE_CONNECT_TIMEOUT_SECONDS,
         ))

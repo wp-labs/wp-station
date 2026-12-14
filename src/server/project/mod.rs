@@ -41,7 +41,7 @@ use crate::constants::project::{
 };
 use crate::db::RuleType;
 use crate::error::AppError;
-use crate::server::sync::sync_to_gitea;
+use crate::server::sync::sync_to_git;
 use crate::server::{RepoLayout, refresh_draft_release_logic};
 use crate::utils::knowledge::reload_knowledge;
 use crate::utils::project_check::{ProjectCheckTarget, validate_project_in_dir};
@@ -414,7 +414,7 @@ async fn import_project_archive_dir(
 
 /// 导入成功后的公共副作用。
 ///
-/// 这里统一处理知识库重载、Gitea 同步和草稿发布刷新。
+/// 这里统一处理知识库重载、Git 版本分支同步和草稿发布刷新。
 async fn finalize_import_side_effects(
     system: SystemKind,
     layout: &RepoLayout,
@@ -426,14 +426,14 @@ async fn finalize_import_side_effects(
 
     let commit_message = format!("导入项目配置 {}", Utc::now().format("%Y-%m-%d %H:%M:%S"));
     if scope.imported_dirs.contains(&DIR_MODELS) {
-        sync_to_gitea(&commit_message, system, crate::db::ReleaseGroup::Models).await?;
+        sync_to_git(&commit_message, system, crate::db::ReleaseGroup::Models).await?;
     }
     if scope
         .imported_dirs
         .iter()
         .any(|dir| [DIR_CONF, DIR_CONNECTORS, DIR_TOPOLOGY].contains(dir))
     {
-        sync_to_gitea(&commit_message, system, crate::db::ReleaseGroup::Infra).await?;
+        sync_to_git(&commit_message, system, crate::db::ReleaseGroup::Infra).await?;
     }
     refresh_draft_release_logic(system, Some(&commit_message)).await?;
     Ok(())

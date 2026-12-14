@@ -10,7 +10,7 @@ use crate::constants::project::{FILE_KNOWDB, FILE_WPL_PARSE, FILE_WPL_SAMPLE};
 use crate::db::RuleType;
 use crate::error::AppError;
 use crate::server::refresh_draft_release_logic;
-use crate::server::sync::{sync_delete_to_gitea, sync_to_gitea};
+use crate::server::sync::{sync_delete_to_git, sync_to_git};
 use crate::utils::display::fallback_sink_display;
 use crate::utils::pagination::MemoryPaginate;
 use crate::utils::{
@@ -26,14 +26,11 @@ use super::{
     split_wpl_virtual_file, system_time_to_rfc3339,
 };
 
-/// 缺少文件时仅在编辑器展示此模板；不在启动或读取时写入仓库。
-const WFUSION_KNOWDB_DEFAULT: &str = "version = 2\nbase_dir = \".\"\n\n[cache]\nenabled = false\n";
-
 fn ensure_rule_type_supported(system: SystemKind, rule_type: RuleType) -> Result<(), AppError> {
-    if matches!(rule_type, RuleType::WfusionKnowdb) && !matches!(system, SystemKind::Wfusion) {
+    if matches!(rule_type, RuleType::WfusionKnowdb) && !system.is_wfusion() {
         return Err(AppError::validation("knowdb.toml 仅用于 wfusion"));
     }
-    if matches!(system, SystemKind::Wfusion) && matches!(rule_type, RuleType::Knowledge) {
+    if system.is_wfusion() && matches!(rule_type, RuleType::Knowledge) {
         return Err(AppError::validation("wfusion 不支持 knowledge 配置"));
     }
 
@@ -164,7 +161,7 @@ pub async fn get_rule_content_logic(
                 let resp = RuleContentResponse {
                     rule_type,
                     file,
-                    content: Some(WFUSION_KNOWDB_DEFAULT.to_string()),
+                    content: Some(String::new()),
                     last_modified: None,
                 };
                 serde_json::to_value(resp).map_err(AppError::internal)
@@ -277,7 +274,7 @@ pub async fn delete_rule_file_logic(
                 normalized_file, deleted_path
             );
 
-            sync_delete_to_gitea(system, rule_type, &normalized_file).await?;
+            sync_delete_to_git(system, rule_type, &normalized_file).await?;
             let draft_note = format!("删除知识库: {}", normalized_file);
             let _ = refresh_draft_release_logic(system, Some(&draft_note)).await;
 
@@ -290,7 +287,7 @@ pub async fn delete_rule_file_logic(
             rule_type, normalized_file, deleted_path
         );
 
-        sync_delete_to_gitea(system, rule_type, &normalized_file).await?;
+        sync_delete_to_git(system, rule_type, &normalized_file).await?;
         let draft_note = format!("删除规则文件: {} - {}", rule_type.as_ref(), normalized_file);
         let _ = refresh_draft_release_logic(system, Some(&draft_note)).await;
 
@@ -321,9 +318,6 @@ pub async fn save_rule_logic(
     };
 
     let content = content.ok_or_else(|| AppError::validation("content 不能为空"))?;
-    if matches!(rule_type, RuleType::WfusionKnowdb) && content.trim().is_empty() {
-        return Err(AppError::validation("knowdb.toml 不能保存为空文件"));
-    }
     let layout = repo_layout(system);
 
     let target_file_cloned = target_file.clone();
@@ -340,7 +334,7 @@ pub async fn save_rule_logic(
         );
 
         let commit_message = format!("规则改动: {} - {}", rule_type.as_ref(), target_file_cloned);
-        sync_to_gitea(
+        sync_to_git(
             &commit_message,
             system,
             crate::db::ReleaseGroup::from_rule_type(rule_type),

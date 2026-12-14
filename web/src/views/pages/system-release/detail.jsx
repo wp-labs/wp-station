@@ -2,9 +2,9 @@ import React, { startTransition, useDeferredValue, useEffect, useLayoutEffect, u
 import { UpOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useParams } from 'react-router-dom';
-import { FloatButton } from 'antd';
+import { FloatButton, message } from 'antd';
 import { useSystem } from '@/contexts/SystemContext';
-import { fetchReleaseDetail, fetchReleaseDiff } from '@/services/release';
+import { fetchReleaseDetail, fetchReleaseDiff, resolveReleaseConflict } from '@/services/release';
 import DiffViewer from '@/components/diff/DiffViewer';
 import { parseDiffText } from '@/components/diff/diffUtils';
 
@@ -103,7 +103,9 @@ function ReleaseDetailPage() {
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState(null);
   const [focusedDiffAnchorId, setFocusedDiffAnchorId] = useState('');
+  const [resolvingConflict, setResolvingConflict] = useState(false);
   const [diffState, setDiffState] = useState({
+    conflicts: [],
     groups: [],
     files: [],
     stats: null,
@@ -167,6 +169,7 @@ function ReleaseDetailPage() {
 
       startTransition(() => {
         setDiffState((prev) => ({
+          conflicts: Array.isArray(response?.conflicts) ? response.conflicts : prev.conflicts,
           groups: Array.isArray(response?.groups) ? response.groups : prev.groups,
           files: append ? [...prev.files, ...nextFiles] : nextFiles,
           stats: response?.stats || prev.stats,
@@ -216,6 +219,7 @@ function ReleaseDetailPage() {
 
   useEffect(() => {
     setDiffState({
+      conflicts: [],
       groups: [],
       files: [],
       stats: null,
@@ -228,6 +232,20 @@ function ReleaseDetailPage() {
     });
     loadDiffPage({ append: false, offset: 0 });
   }, [currentSystem, releaseId]);
+
+  const handleResolveConflict = async (choice) => {
+    if (resolvingConflict) return;
+    setResolvingConflict(true);
+    try {
+      await resolveReleaseConflict(releaseId, currentSystem, choice);
+      await loadDetail();
+      await loadDiffPage({ append: false, offset: 0 });
+    } catch {
+      message.error('处理远端差异失败，请查看服务端日志');
+    } finally {
+      setResolvingConflict(false);
+    }
+  };
 
   const getReleaseGroupTitle = (releaseGroup) => {
     if (releaseGroup === 'models') {
@@ -645,6 +663,14 @@ function ReleaseDetailPage() {
               : t('systemRelease.versionDetail', { version: detail.version })}
           </h3>
         </header>
+
+        {detail.status === 'WAIT' && diffState.conflicts.length > 0 && (
+          <div className="release-conflict-warning" role="alert">
+            <p>本地草稿与远端最新代码存在冲突：{diffState.conflicts.join('、')}。请选择整个差异的处理方式。</p>
+            <button type="button" className="btn ghost" disabled={resolvingConflict} onClick={() => handleResolveConflict('remote')}>选用远程</button>
+            <button type="button" className="btn ghost" disabled={resolvingConflict} onClick={() => handleResolveConflict('local')}>选用本地</button>
+          </div>
+        )}
 
         <div className="release-summary">
           <div className="summary-item">

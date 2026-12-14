@@ -12,6 +12,7 @@ import {
 } from '@/services/debug';
 import { createDefaultInstance, useMultipleInstances } from '@/hooks/useMultipleInstances';
 import InstanceSelector from '@/views/components/InstanceSelector';
+import { useSystem } from '@/contexts/SystemContext';
 
 const STORAGE_KEYS = {
   events: 'wfusion-rule-editor.instances.events',
@@ -679,19 +680,20 @@ function WfusionResultContent({
   );
 }
 
-export function WfusionRuleEditorContent() {
+export function WfusionRuleEditorContent({ system = 'wfusion-sec' }) {
   const { t } = useTranslation();
   const { message } = AntdApp.useApp();
+  const storageSuffix = system === 'wfusion-sec' ? '' : `.${system}`;
   const eventWorkspace = useMultipleInstances({
-    storageKey: STORAGE_KEYS.events,
+    storageKey: `${STORAGE_KEYS.events}${storageSuffix}`,
     createDefaultInstance: createWfusionEventInstance,
   });
   const wfsWorkspace = useMultipleInstances({
-    storageKey: STORAGE_KEYS.wfs,
+    storageKey: `${STORAGE_KEYS.wfs}${storageSuffix}`,
     createDefaultInstance: createWfusionWfsInstance,
   });
   const wflWorkspace = useMultipleInstances({
-    storageKey: STORAGE_KEYS.wfl,
+    storageKey: `${STORAGE_KEYS.wfl}${storageSuffix}`,
     createDefaultInstance: createWfusionWflInstance,
   });
   const [workspaceMode, setWorkspaceMode] = useState('workspace');
@@ -769,7 +771,7 @@ export function WfusionRuleEditorContent() {
     const loadExamples = async () => {
       setExamplesLoading(true);
       try {
-        const data = await fetchDebugExamples('wfusion');
+        const data = await fetchDebugExamples(system);
         if (!cancelled) {
           setExamples(Array.isArray(data) ? data : []);
         }
@@ -789,7 +791,7 @@ export function WfusionRuleEditorContent() {
     return () => {
       cancelled = true;
     };
-  }, [message, t]);
+  }, [message, system, t]);
 
   const handleFormat = async (kind) => {
     const source = kind === 'wfs' ? wfsCode : wflCode;
@@ -1216,7 +1218,8 @@ export function WfusionRuleEditorContent() {
 }
 
 function WfusionRuleEditorPage() {
-  return <WfusionRuleEditorContent />;
+  const { currentSystem } = useSystem();
+  return <WfusionRuleEditorContent key={currentSystem} system={currentSystem} />;
 }
 
 export default WfusionRuleEditorPage;

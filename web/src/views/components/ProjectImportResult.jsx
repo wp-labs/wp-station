@@ -5,7 +5,7 @@ function ProjectImportResult({ result, showPaths = true, system = 'wparse' }) {
   const { t } = useTranslation();
   const importSummary = result?.summary;
   const importValidation = result?.validation;
-  const normalizedSystem = system === 'wfusion' ? 'wfusion' : 'wparse';
+  const normalizedSystem = String(system || '').startsWith('wfusion-') ? 'wfusion' : 'wparse';
   const importStatCards =
     normalizedSystem === 'wfusion'
       ? [
@@ -223,7 +223,7 @@ function ProjectImportResult({ result, showPaths = true, system = 'wparse' }) {
 }
 
 function formatRuleTypeLabel(ruleType, system) {
-  const normalizedSystem = system === 'wfusion' ? 'wfusion' : 'wparse';
+  const normalizedSystem = String(system || '').startsWith('wfusion-') ? 'wfusion' : 'wparse';
   const value = String(ruleType || '').trim();
   if (!value) return '-';
 

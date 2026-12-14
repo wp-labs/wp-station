@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { DatePicker, Dropdown, Input, Modal, Table, Select, Checkbox, Spin, Radio } from 'antd';
+import { Alert, DatePicker, Dropdown, Input, Modal, Table, Select, Checkbox, Spin, Radio, message } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import {
   fetchReleases,
   fetchReleaseDetail,
+  fetchGitSyncStatus,
   fetchRestoreJob,
+  reconcileReleaseWorkspace,
   publishRelease,
   restoreRelease,
   validateRelease,
@@ -128,6 +130,8 @@ function SystemReleasePage() {
   const [restoreProgress, setRestoreProgress] = useState(null);
   const [publishProgress, setPublishProgress] = useState(null);
   const [publishSubmitting, setPublishSubmitting] = useState(false);
+  const [syncingRemote, setSyncingRemote] = useState(false);
+  const [gitInitError, setGitInitError] = useState(false);
   const publishSubmitLockRef = useRef(false);
 
   const getRestoreGroups = (releaseRecord) => (
@@ -179,26 +183,28 @@ function SystemReleasePage() {
     return key ? t(`systemRelease.${key}`) : status || '—';
   };
 
-  const getAvailablePublishGroups = (releaseRecord) => {
+  const getAvailablePublishGroups = (releaseRecord, system = currentSystem) => {
     const status = String(releaseRecord?.status || '').toUpperCase();
     const releaseGroup = releaseRecord?.releaseGroup || 'draft';
+
+    if (system !== 'wparse') {
+      if (status === 'RUNNING') return [];
+      return ['all'];
+    }
 
     if (status === 'RUNNING') {
       return [];
     }
 
     if (status === 'PASS') {
-      if (releaseGroup === 'all') return [];
-      if (releaseGroup === 'models') return ['infra'];
-      if (releaseGroup === 'infra') return ['models'];
-      return ['models', 'infra'];
+      return ['models', 'infra', 'all'];
     }
 
     if (releaseGroup === 'models') return ['models', 'infra'];
-    if (releaseGroup === 'infra') return ['infra', 'models'];
-    return ['all', 'models', 'infra'];
+    if (releaseGroup === 'infra') return ['models', 'infra'];
+    return ['models', 'infra', 'all'];
   };
-  const availablePublishGroups = getAvailablePublishGroups(currentRelease);
+  const availablePublishGroups = getAvailablePublishGroups(currentRelease, currentSystem);
   const restoreProgressVisible = publishMode === 'restore' && Boolean(restoreProgress);
   const activeProgress = restoreProgressVisible ? restoreProgress : publishProgress;
 
@@ -298,10 +304,34 @@ function SystemReleasePage() {
     }
   };
 
-  // 组件挂载时加载数据
+  // 页面只读取发布记录；远端同步由后台任务或用户主动操作触发。
   useEffect(() => {
     loadReleases();
+    Promise.all(['wparse', 'wfusion-sec', 'wfusion-metrics'].map(fetchGitSyncStatus))
+      .then((groups) => setGitInitError(groups.some(
+        (states) => states.some((state) => state.status === 'FAILED'),
+      )))
+      .catch(() => setGitInitError(true));
   }, [currentSystem, page, pageSize]);
+
+  const handleSyncRemote = async () => {
+    if (syncingRemote) return;
+    setSyncingRemote(true);
+    try {
+      await reconcileReleaseWorkspace(currentSystem);
+      setGitInitError(false);
+      await loadReleases();
+      message.success(t('systemRelease.syncRemoteSuccess'));
+    } catch (error) {
+      const isConflict = String(error?.message || '').includes('冲突');
+      if (!isConflict) setGitInitError(true);
+      message.error(isConflict
+        ? '远端更新与本地草稿冲突，请打开草稿详情选择远程或本地'
+        : t('systemRelease.gitConnectionFailed'));
+    } finally {
+      setSyncingRemote(false);
+    }
+  };
 
   /**
    * 处理查询按钮点击
@@ -372,7 +402,7 @@ function SystemReleasePage() {
    */
   const handlePublish = async (releaseRecord) => {
     if (publishSubmitLockRef.current) return;
-    const availableGroups = getAvailablePublishGroups(releaseRecord);
+    const availableGroups = getAvailablePublishGroups(releaseRecord, currentSystem);
     if (availableGroups.length === 0) {
       Modal.warning({
         title: t('systemRelease.publishWarning'),
@@ -915,20 +945,13 @@ function SystemReleasePage() {
       render: (value) => value || '—',
     },
     {
-      title: t('systemRelease.operator'),
-      dataIndex: 'owner',
-      key: 'owner',
-    },
-    {
       title: t('systemRelease.actions'),
       key: 'action',
       // 不设置固定宽度，让表格自动分配
       render: (_, releaseRecord) => {
         const statusUpper = String(releaseRecord.status || '').toUpperCase();
         const availableGroups = getAvailablePublishGroups(releaseRecord);
-        const publishHidden = statusUpper === 'PASS' && availableGroups.length === 0;
         const publishDisabled = statusUpper === 'RUNNING' || publishSubmitting;
-        const restoreDisabled = restoringReleaseId === releaseRecord.id;
         return (
           <>
             <button
@@ -958,7 +981,7 @@ function SystemReleasePage() {
                 >
                   {t('systemRelease.validate')}
                 </button>
-                {!publishHidden && (
+                {availableGroups.length > 0 && (
                   <button
                     type="button"
                     className="link-btn release-publish-btn"
@@ -975,17 +998,6 @@ function SystemReleasePage() {
                   </button>
                 )}
               </>
-            )}
-            {releaseRecord.canRestore === true && releaseRecord.restoreGroups.length > 0 && (
-              <button
-                type="button"
-                className="link-btn release-restore-btn"
-                onClick={() => handleRestore(releaseRecord)}
-                disabled={restoreDisabled}
-                title={releaseRecord.restoreDisabledReason || t('systemRelease.restoreButtonHint')}
-              >
-                {restoreDisabled ? t('systemRelease.restoring') : t('systemRelease.restore')}
-              </button>
             )}
           </>
         );
@@ -1068,11 +1080,22 @@ function SystemReleasePage() {
         </form>
 
         {/* 发布记录 */}
+        {gitInitError && (
+          <Alert type="error" showIcon message={t('systemRelease.gitConnectionFailed')} />
+        )}
         <div className="release-main">
           <header className="release-list-header">
             <h3>{t('systemRelease.releaseRecords')}</h3>
             <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
               <span className="release-list-hint">{t('systemRelease.recentRecords', { count: total })}</span>
+              <button
+                type="button"
+                className="btn ghost"
+                disabled={syncingRemote}
+                onClick={handleSyncRemote}
+              >
+                {syncingRemote ? t('systemRelease.syncingRemote') : t('systemRelease.syncRemote')}
+              </button>
               <input
                 id="project-archive-import"
                 type="file"
@@ -1112,7 +1135,7 @@ function SystemReleasePage() {
               </button>
             </div>
           </header>
-          
+
           {/* 发布列表表格 */}
           <Table 
             rowKey="id" 

@@ -17,9 +17,7 @@ use crate::constants::sandbox::{
 };
 use crate::error::AppError;
 use crate::server::{FileOverride, Setting, sandbox::OutputFileStatus};
-use crate::utils::{
-    SystemKind, compose_repo_layout_into, layout_for_system, runtime_default_configs_dir,
-};
+use crate::utils::{SystemKind, compose_repo_layout_into, layout_for_system};
 
 /// 管理沙盒运行时的临时项目目录与日志目录。
 ///
@@ -63,12 +61,11 @@ impl SandboxWorkspace {
         compose_repo_layout_into(&layout, &project_dir)?;
 
         apply_overrides(&project_dir, overrides)?;
-        ensure_sandbox_runtime_dir(&project_dir, system)?;
-        ensure_wfusion_sandbox_scenario(&project_dir, system)?;
+        ensure_sandbox_runtime_dir(&project_dir)?;
         normalize_wfusion_scenario_use_paths(&project_dir, system)?;
         apply_sandbox_runtime_overrides(&project_dir, system)?;
-        apply_sandbox_default_infra_sink_overrides(&project_dir, system)?;
-        apply_sandbox_default_business_sink_overrides(&project_dir, system)?;
+        replace_sandbox_infra_sinks(&project_dir, system)?;
+        apply_sandbox_business_sink_overrides(&project_dir, system)?;
         harden_admin_api_token_permissions(&project_dir)?;
 
         Ok(SandboxWorkspace {
@@ -256,7 +253,7 @@ impl SandboxOverrideSpec {
             SandboxOverrideKind::PatchWpgenRuntime => {
                 patch_override_file(project_dir, self.relative_path, patch_wpgen_runtime)
             }
-            SandboxOverrideKind::PatchWfusionConfig => patch_or_seed_wfusion_conf(project_dir),
+            SandboxOverrideKind::PatchWfusionConfig => patch_wfusion_conf(project_dir),
             SandboxOverrideKind::RewriteWfusionSource => {
                 rewrite_wfusion_source_runtime(project_dir)
             }
@@ -268,7 +265,7 @@ impl SandboxOverrideSpec {
 fn apply_sandbox_runtime_overrides(project_dir: &Path, system: SystemKind) -> Result<(), AppError> {
     let specs = match system {
         SystemKind::Wparse => &WPARSE_SANDBOX_OVERRIDE_SPECS[..],
-        SystemKind::Wfusion => &WFUSION_SANDBOX_OVERRIDE_SPECS[..],
+        SystemKind::WfusionSec | SystemKind::WfusionMetrics => &WFUSION_SANDBOX_OVERRIDE_SPECS[..],
     };
     for spec in specs {
         spec.apply(project_dir)?;
@@ -276,43 +273,74 @@ fn apply_sandbox_runtime_overrides(project_dir: &Path, system: SystemKind) -> Re
     Ok(())
 }
 
-/// 沙盒环境中按系统覆盖默认 sink，避免用户自定义外部输出影响模拟。
-fn apply_sandbox_default_infra_sink_overrides(
-    project_dir: &Path,
-    system: SystemKind,
-) -> Result<(), AppError> {
+/// 沙盒中重新生成本地文件型 infra sink，避免连接项目配置中的真实下游。
+fn replace_sandbox_infra_sinks(project_dir: &Path, system: SystemKind) -> Result<(), AppError> {
     if matches!(system, SystemKind::Wparse) {
-        return replace_wparse_sandbox_sinks_with_defaults(project_dir);
-    }
-
-    let Some(default_root) = runtime_default_configs_dir() else {
-        return Err(AppError::internal(
-            "沙盒覆盖 infra sink 失败: 未找到 default_configs 目录".to_string(),
-        ));
-    };
-
-    let source_dir = resolve_sandbox_default_sink_dir(&default_root, system, DIR_INFRA_D);
-    if !source_dir.is_dir() {
-        return Err(AppError::internal(format!(
-            "沙盒覆盖 infra sink 失败: 默认目录不存在 {}",
-            source_dir.display()
-        )));
+        return replace_wparse_sandbox_sinks(project_dir);
     }
 
     let target_dir = project_dir
         .join(DIR_TOPOLOGY)
         .join(DIR_SINKS)
         .join(DIR_INFRA_D);
-    if target_dir.exists() {
-        fs::remove_dir_all(&target_dir).map_err(AppError::internal)?;
-    }
-    fs::create_dir_all(&target_dir).map_err(AppError::internal)?;
+    replace_dir_files(
+        &target_dir,
+        &[
+            (
+                "default.toml",
+                r#"version = "1.0"
 
-    copy_dir_replace_all(&source_dir, &target_dir)
+[sink_group]
+name = "default_infra"
+windows = ["*"]
+
+[[sink_group.sinks]]
+connect = "file_json_sink"
+name = "default_out"
+
+[sink_group.sinks.params]
+base = "./data/out_dat/"
+file = "default.ndjson"
+"#,
+            ),
+            (
+                "error.toml",
+                r#"version = "1.0"
+
+[sink_group]
+name = "error_infra"
+windows = ["*"]
+
+[[sink_group.sinks]]
+connect = "file_json_sink"
+name = "error_out"
+
+[sink_group.sinks.params]
+file = "error.ndjson"
+"#,
+            ),
+            (
+                "monitor.toml",
+                r#"version = "1.0"
+
+[sink_group]
+name = "monitor_infra"
+windows = ["*"]
+
+[[sink_group.sinks]]
+connect = "file_json_sink"
+name = "monitor_out"
+
+[sink_group.sinks.params]
+file = "metrics.ndjson"
+"#,
+            ),
+        ],
+    )
 }
 
 /// WFusion 沙盒生成唯一的本地业务 sink，接收所有窗口输出。
-fn apply_sandbox_default_business_sink_overrides(
+fn apply_sandbox_business_sink_overrides(
     project_dir: &Path,
     system: SystemKind,
 ) -> Result<(), AppError> {
@@ -329,96 +357,106 @@ fn apply_sandbox_default_business_sink_overrides(
     rewrite_wfusion_business_sink_runtime(&target_dir)
 }
 
-/// 将 wparse 沙盒的整个 topology/sinks 目录还原为仓库默认内容。
-fn replace_wparse_sandbox_sinks_with_defaults(project_dir: &Path) -> Result<(), AppError> {
-    let Some(default_root) = runtime_default_configs_dir() else {
-        return Err(AppError::internal(
-            "沙盒覆盖 wparse sinks 失败: 未找到 default_configs 目录".to_string(),
-        ));
-    };
-
-    let source_dir = default_root
-        .join(SystemKind::Wparse.as_ref())
-        .join(DIR_TOPOLOGY)
-        .join(DIR_SINKS);
-    if !source_dir.is_dir() {
-        return Err(AppError::internal(format!(
-            "沙盒覆盖 wparse sinks 失败: 默认目录不存在 {}，期望路径 default_configs/wparse/topology/sinks",
-            source_dir.display()
-        )));
-    }
-
-    let target_dir = project_dir.join(DIR_TOPOLOGY).join(DIR_SINKS);
+/// 清空沙盒目标目录并写入隔离真实下游所需的文件型 sink。
+fn replace_dir_files(target_dir: &Path, files: &[(&str, &str)]) -> Result<(), AppError> {
     if target_dir.exists() {
-        fs::remove_dir_all(&target_dir).map_err(AppError::internal)?;
+        fs::remove_dir_all(target_dir).map_err(AppError::internal)?;
     }
-    fs::create_dir_all(&target_dir).map_err(AppError::internal)?;
-    copy_dir_replace_all(&source_dir, &target_dir)
-}
-
-/// 解析沙盒默认 infra sink 目录。
-///
-/// 兼容两套目录结构：
-/// 1. 新结构：`default_configs/<system>/topology/sinks/infra.d`
-/// 2. 旧结构：`default_configs/topology/sinks/infra.d`
-fn resolve_sandbox_default_sink_root(default_root: &Path, system: SystemKind) -> PathBuf {
-    let new_layout_dir = default_root
-        .join(system.as_ref())
-        .join(DIR_TOPOLOGY)
-        .join(DIR_SINKS);
-    if new_layout_dir.is_dir() {
-        return new_layout_dir;
+    fs::create_dir_all(target_dir).map_err(AppError::internal)?;
+    for (name, content) in files {
+        fs::write(target_dir.join(name), content).map_err(AppError::internal)?;
     }
-
-    default_root.join(DIR_TOPOLOGY).join(DIR_SINKS)
-}
-
-/// 解析沙盒默认 infra / business sink 子目录。
-///
-/// 兼容两套目录结构：
-/// 1. 新结构：`default_configs/<system>/topology/sinks/<sink_dir>`
-/// 2. 旧结构：`default_configs/topology/sinks/<sink_dir>`
-fn resolve_sandbox_default_sink_dir(
-    default_root: &Path,
-    system: SystemKind,
-    sink_dir: &str,
-) -> PathBuf {
-    resolve_sandbox_default_sink_root(default_root, system).join(sink_dir)
-}
-
-/// 递归复制目录，目标存在时直接覆盖同名文件。
-fn copy_dir_replace_all(source_dir: &Path, target_dir: &Path) -> Result<(), AppError> {
-    for entry in fs::read_dir(source_dir).map_err(AppError::internal)? {
-        let entry = entry.map_err(AppError::internal)?;
-        let source_path = entry.path();
-        let target_path = target_dir.join(entry.file_name());
-
-        if source_path.is_dir() {
-            fs::create_dir_all(&target_path).map_err(AppError::internal)?;
-            copy_dir_replace_all(&source_path, &target_path)?;
-            continue;
-        }
-
-        if !source_path.is_file() {
-            continue;
-        }
-
-        if let Some(parent) = target_path.parent() {
-            fs::create_dir_all(parent).map_err(AppError::internal)?;
-        }
-        copy_file_preserve_permissions(&source_path, &target_path)?;
-    }
-
     Ok(())
 }
 
-/// 复制单个文件并尽量保留源文件权限，避免 admin_api.token 等敏感文件权限被放宽。
-fn copy_file_preserve_permissions(source_path: &Path, target_path: &Path) -> Result<(), AppError> {
-    fs::copy(source_path, target_path).map_err(AppError::internal)?;
-    let permissions = fs::metadata(source_path)
-        .map_err(AppError::internal)?
-        .permissions();
-    fs::set_permissions(target_path, permissions).map_err(AppError::internal)?;
+/// WParse 沙盒将输入和各类异常输出都固定到本地文件，避免配置中的真实下游副作用。
+fn replace_wparse_sandbox_sinks(project_dir: &Path) -> Result<(), AppError> {
+    let sinks_dir = project_dir.join(DIR_TOPOLOGY).join(DIR_SINKS);
+    if sinks_dir.exists() {
+        fs::remove_dir_all(&sinks_dir).map_err(AppError::internal)?;
+    }
+    let business_dir = sinks_dir.join(DIR_BUSINESS_D);
+    let infra_dir = sinks_dir.join(DIR_INFRA_D);
+    fs::create_dir_all(&business_dir).map_err(AppError::internal)?;
+    fs::create_dir_all(&infra_dir).map_err(AppError::internal)?;
+    fs::write(
+        sinks_dir.join("defaults.toml"),
+        "[defaults]\ntags = []\n\n[defaults.expect]\nbasis = \"total_input\"\nmode = \"warn\"\n",
+    )
+    .map_err(AppError::internal)?;
+
+    for (name, content) in [
+        (
+            "ignore.toml",
+            r#"version = "1.0"
+
+[sink_group]
+name = "ignore"
+oml = ["jowto/ignore", "sxf_edr/ignore", "sxf_firewall/ignore", "h3c/ignore", "360/ignore", "qax_firewall/ignore", "tianqing/ignore", "tianqing/ignore_other", "sysmon/ignore", "hongkong/ignore", "chaitin_safeline/ignore", "topas_waf/ignore", "topas_ips/ignore"]
+parallel = 1
+
+[[sink_group.sinks]]
+name = "ignore"
+connect = "file_json_sink"
+
+[sink_group.sinks.params]
+base = "./data/out_dat/"
+file = "ignore.json"
+"#,
+        ),
+        (
+            "raw_log.toml",
+            r#"version = "1.0"
+
+[sink_group]
+name = "raw_log"
+oml = ["raw_log"]
+parallel = 1
+
+[[sink_group.sinks]]
+name = "raw_log"
+connect = "file_json_sink"
+
+[sink_group.sinks.params]
+base = "./data/out_dat/"
+file = "raw_log.json"
+"#,
+        ),
+        (
+            "sink.toml",
+            r#"version = "1.0"
+
+[sink_group]
+name = "kafka_sink"
+oml = ["*"]
+parallel = 1
+
+[[sink_group.sinks]]
+name = "all_sink"
+connect = "file_json_sink"
+tags = []
+
+[sink_group.sinks.params]
+base = "./data/out_dat/"
+file = "all.json"
+"#,
+        ),
+    ] {
+        fs::write(business_dir.join(name), content).map_err(AppError::internal)?;
+    }
+
+    for (name, group, connector, file) in [
+        ("default.toml", "default", "file_raw_sink", "default.dat"),
+        ("error.toml", "error", "file_json_sink", "error.dat"),
+        ("miss.toml", "miss", "file_json_sink", "miss.dat"),
+        ("monitor.toml", "monitor", "file_json_sink", "monitor.dat"),
+        ("residue.toml", "residue", "file_json_sink", "residue.dat"),
+    ] {
+        let content = format!(
+            "version = \"2.0\"\n\n[sink_group]\nname = \"{group}\"\n\n[[sink_group.sinks]]\nconnect = \"{connector}\"\n\n[sink_group.sinks.params]\nfile = \"{file}\"\n"
+        );
+        fs::write(infra_dir.join(name), content).map_err(AppError::internal)?;
+    }
     Ok(())
 }
 
@@ -443,30 +481,17 @@ fn harden_admin_api_token_permissions(project_dir: &Path) -> Result<(), AppError
     Ok(())
 }
 
-/// 沙盒中的 wfusion 配置优先保留当前仓库内容，仅补丁 admin_api 相关项。
-/// 若工作区中不存在该文件，再回退到 default_configs 模板。
-fn patch_or_seed_wfusion_conf(project_dir: &Path) -> Result<(), AppError> {
+/// 沙盒只补丁仓库中的 WFusion 配置，不为缺失配置生成模板。
+fn patch_wfusion_conf(project_dir: &Path) -> Result<(), AppError> {
     let target_path = project_dir.join(DIR_CONF).join(FILE_WFUSION);
     if !target_path.is_file() {
-        let Some(default_root) = runtime_default_configs_dir() else {
-            return Err(AppError::internal(
-                "沙盒覆盖 wfusion.toml 失败: 未找到 default_configs 目录".to_string(),
-            ));
-        };
-
-        let source_path =
-            resolve_sandbox_default_conf_file(&default_root, SystemKind::Wfusion, FILE_WFUSION);
-        if !source_path.is_file() {
-            return Err(AppError::internal(format!(
-                "沙盒覆盖 wfusion.toml 失败: 默认文件不存在 {}",
-                source_path.display()
-            )));
-        }
-
-        if let Some(parent) = target_path.parent() {
-            fs::create_dir_all(parent).map_err(AppError::internal)?;
-        }
-        fs::copy(&source_path, &target_path).map_err(AppError::internal)?;
+        return Err(AppError::validation(format!(
+            "沙盒无法运行：项目缺少 {}，请先从远端仓库同步配置",
+            target_path
+                .strip_prefix(project_dir)
+                .unwrap_or(&target_path)
+                .display()
+        )));
     }
 
     let content = fs::read_to_string(&target_path).map_err(AppError::internal)?;
@@ -475,81 +500,10 @@ fn patch_or_seed_wfusion_conf(project_dir: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-/// 解析沙盒默认 conf 文件路径，兼容 `default_configs/<system>/conf/*` 与旧结构。
-fn resolve_sandbox_default_conf_file(
-    default_root: &Path,
-    system: SystemKind,
-    file_name: &str,
-) -> PathBuf {
-    let system_name = system.as_ref();
-    let new_layout_file = default_root
-        .join(system_name)
-        .join(DIR_CONF)
-        .join(file_name);
-    if new_layout_file.is_file() {
-        return new_layout_file;
-    }
-
-    default_root.join(DIR_CONF).join(file_name)
-}
-
-/// 确保沙盒项目目录中存在 runtime 目录。
-fn ensure_sandbox_runtime_dir(project_dir: &Path, system: SystemKind) -> Result<(), AppError> {
+/// 沙盒可以没有 runtime 文件，但运行器及 token 覆盖需要该目录存在。
+fn ensure_sandbox_runtime_dir(project_dir: &Path) -> Result<(), AppError> {
     let runtime_dir = project_dir.join(DIR_RUNTIME);
-    if runtime_dir.is_dir() {
-        return Ok(());
-    }
-
-    let Some(default_root) = runtime_default_configs_dir() else {
-        return Ok(());
-    };
-    let source_dir = default_root.join(system.as_ref()).join(DIR_RUNTIME);
-    if source_dir.is_dir() {
-        copy_dir_replace_all(&source_dir, &runtime_dir)?;
-    }
-    Ok(())
-}
-
-/// 若 wfusion 工作区缺少场景文件，则从 default_configs 注入默认场景。
-fn ensure_wfusion_sandbox_scenario(project_dir: &Path, system: SystemKind) -> Result<(), AppError> {
-    if !matches!(system, SystemKind::Wfusion) {
-        return Ok(());
-    }
-
-    let scenarios_dir = project_dir.join("models/scenarios");
-    if contains_wfg_files(&scenarios_dir)? {
-        return Ok(());
-    }
-
-    let Some(default_root) = runtime_default_configs_dir() else {
-        return Ok(());
-    };
-    let source_dir = default_root.join(system.as_ref()).join("models/scenarios");
-    if source_dir.is_dir() {
-        copy_dir_replace_all(&source_dir, &scenarios_dir)?;
-    }
-    Ok(())
-}
-
-fn contains_wfg_files(dir: &Path) -> Result<bool, AppError> {
-    if !dir.is_dir() {
-        return Ok(false);
-    }
-    for entry in fs::read_dir(dir).map_err(AppError::internal)? {
-        let entry = entry.map_err(AppError::internal)?;
-        let path = entry.path();
-        if path.is_dir() && contains_wfg_files(&path)? {
-            return Ok(true);
-        }
-        if path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("wfg"))
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    fs::create_dir_all(runtime_dir).map_err(AppError::internal)
 }
 
 /// 将 wfusion 业务 sink 强制改写为本地文件输出，避免真实下游副作用。
@@ -608,7 +562,7 @@ fn normalize_wfusion_scenario_use_paths(
     project_dir: &Path,
     system: SystemKind,
 ) -> Result<(), AppError> {
-    if !matches!(system, SystemKind::Wfusion) {
+    if !system.is_wfusion() {
         return Ok(());
     }
 
@@ -907,7 +861,7 @@ pub(crate) fn sandbox_runtime_override_log_lines(
 ) -> Vec<String> {
     let specs = match system {
         SystemKind::Wparse => &WPARSE_SANDBOX_OVERRIDE_SPECS[..],
-        SystemKind::Wfusion => &WFUSION_SANDBOX_OVERRIDE_SPECS[..],
+        SystemKind::WfusionSec | SystemKind::WfusionMetrics => &WFUSION_SANDBOX_OVERRIDE_SPECS[..],
     };
     let mut lines: Vec<String> = specs
         .iter()
@@ -925,13 +879,9 @@ pub(crate) fn sandbox_runtime_override_log_lines(
         })
         .collect();
     if matches!(system, SystemKind::Wparse) {
-        lines.push(
-            "topology/sinks/** -> 强制回退到 default_configs/wparse/topology/sinks".to_string(),
-        );
+        lines.push("topology/sinks/** -> 生成仅写入本地文件的沙盒 sink".to_string());
     } else {
-        lines.push(
-            "topology/sinks/infra.d/*.toml -> 强制使用 default_configs 默认配置覆盖".to_string(),
-        );
+        lines.push("topology/sinks/infra.d/*.toml -> 生成仅写入本地文件的沙盒 sink".to_string());
         lines.push(
             "topology/sinks/business.d/*.toml -> 清理原业务配置，生成唯一 all.toml：windows = [\"*\"]，本地输出 data/out_dat/all.json".to_string(),
         );

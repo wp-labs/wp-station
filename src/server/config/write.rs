@@ -3,7 +3,7 @@
 use crate::db::RuleType;
 use crate::error::AppError;
 use crate::server::refresh_draft_release_logic;
-use crate::server::sync::{sync_delete_to_gitea, sync_to_gitea};
+use crate::server::sync::{sync_delete_to_git, sync_to_git};
 use crate::utils::{
     SystemKind, delete_rule_from_project, touch_rule_in_project, write_rule_content,
 };
@@ -15,7 +15,7 @@ async fn sync_config_change(
     rule_type: RuleType,
     commit_message: &str,
 ) -> Result<(), AppError> {
-    sync_to_gitea(
+    sync_to_git(
         commit_message,
         system,
         crate::db::ReleaseGroup::from_rule_type(rule_type),
@@ -35,7 +35,7 @@ async fn refresh_impacted_drafts(
 
 /// 保存配置文件内容。
 ///
-/// 保存成功后继续执行 Gitea 同步和草稿刷新。
+/// 保存成功后继续执行 Git 版本分支同步和草稿刷新。
 pub async fn save_config_logic(
     system: SystemKind,
     rule_type: RuleType,
@@ -125,7 +125,7 @@ pub async fn delete_config_file_logic(
             deleted_path
         );
 
-        sync_delete_to_gitea(system, rule_type, &file).await?;
+        sync_delete_to_git(system, rule_type, &file).await?;
         let draft_note = format!("删除配置文件: {} - {}", rule_type.as_ref(), file);
         refresh_impacted_drafts(system, rule_type, &draft_note).await?;
 

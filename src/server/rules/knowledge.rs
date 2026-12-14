@@ -5,7 +5,7 @@
 use crate::constants::project::FILE_KNOWDB;
 use crate::error::AppError;
 use crate::server::refresh_draft_release_logic;
-use crate::server::sync::sync_to_gitea;
+use crate::server::sync::sync_to_git;
 use crate::utils::knowledge::reload_knowledge;
 use crate::utils::{
     SystemKind, read_knowdb_config, wfusion_not_implemented, write_knowdb_config,
@@ -24,7 +24,7 @@ pub async fn save_knowledge_rule_logic(
     data: Option<String>,
 ) -> Result<(), AppError> {
     info!("保存知识库规则配置: file={}", file);
-    if matches!(system, SystemKind::Wfusion) {
+    if system.is_wfusion() {
         return Err(wfusion_not_implemented("知识库保存"));
     }
 
@@ -41,7 +41,7 @@ pub async fn save_knowledge_rule_logic(
         reload_knowledge(&layout).map_err(AppError::internal)?;
 
         let commit_message = format!("知识库改动: {}", file);
-        sync_to_gitea(&commit_message, system, crate::db::ReleaseGroup::Models).await?;
+        sync_to_git(&commit_message, system, crate::db::ReleaseGroup::Models).await?;
         let _ = refresh_draft_release_logic(system, Some(&commit_message)).await;
 
         Ok::<_, AppError>(())
@@ -51,7 +51,7 @@ pub async fn save_knowledge_rule_logic(
 
 /// 获取 `knowdb.toml` 内容。
 pub async fn get_knowdb_config_logic(system: SystemKind) -> Result<KnowdbConfigResponse, AppError> {
-    if matches!(system, SystemKind::Wfusion) {
+    if system.is_wfusion() {
         return Err(wfusion_not_implemented("knowdb 读取"));
     }
     let layout = repo_layout(system);
@@ -72,7 +72,7 @@ pub async fn save_knowdb_config_logic(
     content: Option<String>,
 ) -> Result<(), AppError> {
     info!("保存 knowdb 配置");
-    if matches!(system, SystemKind::Wfusion) {
+    if system.is_wfusion() {
         return Err(wfusion_not_implemented("knowdb 保存"));
     }
     let layout = repo_layout(system);
@@ -85,7 +85,7 @@ pub async fn save_knowdb_config_logic(
         reload_knowledge(&layout).map_err(AppError::internal)?;
 
         let commit_message = format!("知识库改动: {}", FILE_KNOWDB);
-        sync_to_gitea(&commit_message, system, crate::db::ReleaseGroup::Models).await?;
+        sync_to_git(&commit_message, system, crate::db::ReleaseGroup::Models).await?;
         let _ = refresh_draft_release_logic(system, Some(&commit_message)).await;
 
         Ok::<_, AppError>(())

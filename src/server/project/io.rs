@@ -73,6 +73,18 @@ pub(super) fn overwrite_repo_layout_from_legacy_dir(
         layout.connectors_root.display()
     );
 
+    if layout.single_repo {
+        recreate_dir_preserving_git(&layout.models_root)?;
+        for name in [DIR_CONF, DIR_CONNECTORS, DIR_TOPOLOGY, DIR_MODELS] {
+            copy_named_entry(source_dir, &layout.models_root, name)?;
+        }
+        info!(
+            "WFusion 单仓库目录覆盖完成: path={}",
+            layout.models_root.display()
+        );
+        return Ok(());
+    }
+
     recreate_dir_preserving_git(&layout.models_root)?;
     recreate_dir_preserving_git(&layout.infra_root)?;
 
@@ -106,8 +118,12 @@ pub(super) fn overwrite_repo_layout_from_partial_dir(
     for name in &scope.imported_dirs {
         match *name {
             DIR_MODELS => {
-                // models 仓库只承载 models 目录，导入时应整体覆盖，避免旧规则残留。
-                recreate_dir_preserving_git(&layout.models_root)?;
+                // WParse 的 models 是独立仓库；WFusion 仅替换单仓库里的 models 子目录。
+                if layout.single_repo {
+                    remove_named_entry(&layout.models_root, name)?;
+                } else {
+                    recreate_dir_preserving_git(&layout.models_root)?;
+                }
                 copy_named_entry(source_dir, &layout.models_root, name)?;
             }
             DIR_CONNECTORS => {

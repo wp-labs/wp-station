@@ -135,6 +135,58 @@ impl ReleaseTaskRunner {
         {
             return Ok(());
         }
+        let Some(release) = find_release_by_id(release_id).await? else {
+            return Ok(());
+        };
+        if release
+            .system
+            .parse::<crate::utils::SystemKind>()?
+            .is_wfusion()
+        {
+            if release.release_group != GROUP_ALL {
+                return Ok(());
+            }
+            let targets = find_release_targets_by_release(release_id).await?;
+            let latest = crate::server::release::latest_target_per_device_group(targets);
+            for model in latest.iter().filter(|target| {
+                target.operation == "publish"
+                    && target.release_group == GROUP_MODELS
+                    && target.status == ReleaseTargetStatus::SUCCESS.as_ref()
+            }) {
+                if let Some(infra) = latest.iter().find(|target| {
+                    target.operation == "publish"
+                        && target.device_id == model.device_id
+                        && target.release_group == GROUP_INFRA
+                        && target.status != ReleaseTargetStatus::SUCCESS.as_ref()
+                }) {
+                    let mut stages = crate::server::release::default_target_stage_trace();
+                    if let Some(runtime) = stages.iter_mut().find(|stage| stage.label == "运行状态")
+                    {
+                        runtime.status = "pass".to_string();
+                        runtime.detail = Some("WFusion 单仓库已随 models 阶段完成更新".to_string());
+                    }
+                    update_release_target(
+                        infra.id,
+                        ReleaseTargetUpdate {
+                            status: Some(ReleaseTargetStatus::SUCCESS),
+                            stage_trace: Some(Some(crate::server::release::serialize_stage_trace(
+                                &stages,
+                            ))),
+                            error_message: Some(None),
+                            response_status: Some(Some("SINGLE_REPO_APPLIED".to_string())),
+                            response_summary: Some(Some(
+                                "WFusion 单仓库已由同一 models 请求完整更新".to_string(),
+                            )),
+                            next_poll_at: Some(None),
+                            completed_at: Some(Some(Utc::now())),
+                            ..Default::default()
+                        },
+                    )
+                    .await?;
+                }
+            }
+            return Ok(());
+        }
         let targets = find_release_targets_by_release(release_id).await?;
         let publish_targets = targets
             .iter()

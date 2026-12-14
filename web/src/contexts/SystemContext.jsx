@@ -30,11 +30,11 @@ function hasSystemParam(search = '') {
 
 function mapPathForSystem(pathname = '', nextSystem) {
   if (pathname === '/simulate-debug' || pathname.startsWith('/simulate-debug/')) {
-    return nextSystem === 'wfusion' ? '/wfusion-rule-editor' : '/simulate-debug';
+    return nextSystem.startsWith('wfusion-') ? '/wfusion-rule-editor' : '/simulate-debug';
   }
 
   if (pathname === '/wfusion-rule-editor' || pathname.startsWith('/wfusion-rule-editor/')) {
-    return nextSystem === 'wfusion' ? '/wfusion-rule-editor' : '/simulate-debug';
+    return nextSystem.startsWith('wfusion-') ? '/wfusion-rule-editor' : '/simulate-debug';
   }
 
   return pathname;
@@ -127,7 +127,9 @@ export function SystemProvider({ children }) {
     setCurrentSystem(nextSystem);
 
     const nextSearch = buildSystemSearch(location.search, nextSystem);
-    const nextPathname = mapPathForSystem(location.pathname, nextSystem);
+    const nextPathname = location.pathname.startsWith('/system-release/')
+      ? '/system-release'
+      : mapPathForSystem(location.pathname, nextSystem);
     navigate(
       {
         pathname: nextPathname,

@@ -568,36 +568,6 @@ body {
   border-color: rgba(255, 255, 255, 0.5);
 }
 
-.warp-user-trigger {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  background: rgba(255, 255, 255, 0.15);
-  padding: 8px 16px;
-  border-radius: 20px;
-  font-size: 14px;
-  cursor: pointer;
-  transition: all 0.2s;
-  border: none;
-  color: white;
-  font-weight: 500;
-}
-
-.warp-user-trigger:hover {
-  background: rgba(255, 255, 255, 0.25);
-}
-
-.warp-user-icon {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.3);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 12px;
-}
-
 .warp-content {
   padding: 30px 36px 48px;
   min-height: calc(100vh - 140px);
@@ -692,46 +662,6 @@ body {
   font-size: 15px;
 }
 
-/* 登录页样式（与旧版本一致） */
-body.login-page {
-  margin: 0;
-  padding: 0;
-  min-height: 100vh;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
-    sans-serif;
-}
-
-.login-container {
-  background: white;
-  border-radius: 16px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
-  width: 100%;
-  max-width: 420px;
-  padding: 48px 40px;
-  box-sizing: border-box;
-}
-
-.login-header {
-  text-align: center;
-  margin-bottom: 40px;
-}
-
-.login-logo {
-  font-size: 42px;
-  font-weight: 700;
-  color: #667eea;
-  margin-bottom: 8px;
-}
-
-.login-subtitle {
-  font-size: 14px;
-  color: #666;
-}
-
 .form-group {
   margin-bottom: 24px;
 }
@@ -759,76 +689,6 @@ body.login-page {
   border-color: #667eea;
 }
 
-.captcha-group {
-  display: flex;
-  gap: 12px;
-}
-
-.captcha-input {
-  flex: 1;
-}
-
-.captcha-display {
-  width: 120px;
-  height: 44px;
-  padding: 0;
-  background: #f5f5f5;
-  border: 1px solid #ddd;
-  border-radius: 8px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: 4px;
-  color: #667eea;
-  cursor: pointer;
-  user-select: none;
-  font-family: monospace;
-}
-
-.captcha-display:hover {
-  background: #e8e8e8;
-}
-
-.captcha-display:focus-visible {
-  outline: 3px solid rgba(102, 126, 234, 0.3);
-  outline-offset: 2px;
-}
-
-.captcha-display:disabled {
-  cursor: not-allowed;
-  opacity: 0.6;
-}
-
-.login-btn {
-  width: 100%;
-  padding: 14px;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  color: white;
-  border: none;
-  border-radius: 8px;
-  font-size: 16px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: transform 0.2s, box-shadow 0.2s;
-  margin-top: 8px;
-}
-
-.login-btn:hover:not(:disabled) {
-  transform: translateY(-2px);
-  box-shadow: 0 8px 20px rgba(102, 126, 234, 0.4);
-}
-
-.login-btn:active:not(:disabled) {
-  transform: translateY(0);
-}
-
-.login-btn:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
 .error-message {
   color: #e74c3c;
   font-size: 13px;
@@ -838,42 +698,6 @@ body.login-page {
 
 .error-message.show {
   display: block;
-}
-
-/* 兼容旧的 warp-login 类名 */
-.warp-login-container {
-  min-height: 100vh;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  padding: 20px;
-}
-
-.warp-login-card {
-  width: 100%;
-  max-width: 420px;
-  background: white;
-  border-radius: 16px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
-  padding: 48px 40px;
-}
-
-.warp-login-header {
-  text-align: center;
-  margin-bottom: 40px;
-}
-
-.warp-login-logo {
-  font-size: 42px;
-  font-weight: 700;
-  color: #667eea;
-  margin-bottom: 8px;
-}
-
-.warp-login-subtitle {
-  font-size: 14px;
-  color: #666;
 }
 
 /* ============================================
@@ -2263,16 +2087,6 @@ body:not(.login-page) .connection-page-wrapper {
 .integration-overview-category-tabs button.is-active {
   background: var(--primary);
   color: #fff;
-}
-
-.repo-optional-note {
-  margin: 8px 16px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: rgba(42, 99, 255, 0.06);
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1.5;
 }
 
 .integration-overview-log-list {
@@ -4932,96 +4746,6 @@ mark.diff-highlight {
 .switch-connection-btn:hover {
   background: rgba(255, 255, 255, 0.3);
   border-color: rgba(255, 255, 255, 0.5);
-}
-
-.user-menu {
-  position: relative;
-}
-
-.user-trigger {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  background: rgba(255, 255, 255, 0.15);
-  padding: 8px 16px;
-  border-radius: 20px;
-  font-size: 14px;
-  cursor: pointer;
-  transition: all 0.2s;
-  border: none;
-  color: white;
-  font-family: 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif;
-}
-
-.user-trigger:hover {
-  background: rgba(255, 255, 255, 0.25);
-}
-
-.user-trigger .user-icon {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.3);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 12px;
-}
-
-.user-trigger .user-name {
-  max-width: 100px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.user-dropdown {
-  position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  background: white;
-  border-radius: 8px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
-  min-width: 140px;
-  opacity: 0;
-  visibility: hidden;
-  transform: translateY(-10px);
-  transition: opacity 0.2s ease, visibility 0.2s ease, transform 0.2s ease;
-  z-index: 1000;
-}
-
-.user-menu.active .user-dropdown {
-  opacity: 1;
-  visibility: visible;
-  transform: translateY(0);
-}
-
-.user-dropdown-item {
-  padding: 12px 20px;
-  cursor: pointer;
-  transition: background 0.2s;
-  font-size: 14px;
-  color: var(--text);
-  border: none;
-  background: none;
-  width: 100%;
-  text-align: left;
-  display: flex;
-  align-items: center;
-  font-family: 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif;
-}
-
-.user-dropdown-item:hover {
-  background: #f6f7fb;
-}
-
-.user-dropdown-item:first-child {
-  border-radius: 8px 8px 0 0;
-}
-
-.user-dropdown-item:last-child {
-  border-radius: 0 0 8px 8px;
-  color: var(--danger);
 }
 
 /* ============================================

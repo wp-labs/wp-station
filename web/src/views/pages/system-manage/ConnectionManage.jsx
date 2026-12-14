@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { Modal, Input, message, Card, Row, Col, Tag, Empty, Spin, Tooltip } from 'antd';
+import { Modal, Input, Select, message, Card, Row, Col, Tag, Empty, Spin, Tooltip } from 'antd';
 import { PlusOutlined, EditOutlined, DeleteOutlined, CheckCircleOutlined, CloseCircleOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { fetchConnections, createConnection, updateConnection, deleteConnection, refreshConnectionStatus } from '@/services/connection';
+import { useSystem } from '@/contexts/SystemContext';
 
 /**
  * 连接管理组件
@@ -15,6 +16,7 @@ import { fetchConnections, createConnection, updateConnection, deleteConnection,
  */
 function ConnectionManage() {
   const { t } = useTranslation();
+  const { currentSystem, switchSystem } = useSystem();
 
   // 列表数据
   const [loading, setLoading] = useState(false);
@@ -24,7 +26,7 @@ function ConnectionManage() {
   // 表单弹窗
   const [modalOpen, setModalOpen] = useState(false);
   const [editRecord, setEditRecord] = useState(null); // null = 新增模式
-  const [formValues, setFormValues] = useState({ name: '', ip: '', port: '', token: '', remark: '' });
+  const [formValues, setFormValues] = useState({ name: '', ip: '', port: '', token: '', remark: '', system: currentSystem });
   const [submitting, setSubmitting] = useState(false);
   const [refreshingMap, setRefreshingMap] = useState({});
   const [refreshErrorMap, setRefreshErrorMap] = useState({});
@@ -37,7 +39,7 @@ function ConnectionManage() {
   const loadConnections = useCallback(async () => {
     setLoading(true);
     try {
-      const resp = await fetchConnections({ keyword, page: 1, pageSize: 100 });
+      const resp = await fetchConnections({ keyword, page: 1, pageSize: 100, system: currentSystem });
       const items = resp.items || [];
       setDataSource(items);
       setRefreshErrorMap(
@@ -51,7 +53,7 @@ function ConnectionManage() {
     } finally {
       setLoading(false);
     }
-  }, [keyword]);
+  }, [currentSystem, keyword]);
 
   /**
    * 获取当前系统下的全部已接入设备。
@@ -59,7 +61,7 @@ function ConnectionManage() {
    */
   const fetchAllConnections = useCallback(async () => {
     const pageSize = 100;
-    const firstPage = await fetchConnections({ page: 1, pageSize });
+    const firstPage = await fetchConnections({ page: 1, pageSize, system: currentSystem });
     const effectivePageSize = firstPage.pageSize || pageSize;
     const totalPages = Math.ceil((firstPage.total || 0) / effectivePageSize);
 
@@ -69,12 +71,12 @@ function ConnectionManage() {
 
     const remainingPages = await Promise.all(
       Array.from({ length: totalPages - 1 }, (_, index) =>
-        fetchConnections({ page: index + 2, pageSize: effectivePageSize }),
+        fetchConnections({ page: index + 2, pageSize: effectivePageSize, system: currentSystem }),
       ),
     );
 
     return [firstPage.items || [], ...remainingPages.map((page) => page.items || [])].flat();
-  }, []);
+  }, [currentSystem]);
 
   /** 进入页面时主动刷新全部已接入设备，再加载最新状态。 */
   const refreshAllConnectionStatuses = useCallback(async () => {
@@ -106,7 +108,7 @@ function ConnectionManage() {
    */
   const handleAdd = () => {
     setEditRecord(null);
-    setFormValues({ name: '', ip: '', port: '', token: '', remark: '' });
+    setFormValues({ name: '', ip: '', port: '', token: '', remark: '', system: currentSystem });
     setModalOpen(true);
   };
 
@@ -122,6 +124,7 @@ function ConnectionManage() {
       port: String(record.port || ''),
       token: '',
       remark: record.remark || '',
+      system: record.system || currentSystem,
     });
     setModalOpen(true);
   };
@@ -233,6 +236,7 @@ function ConnectionManage() {
         port: Number(formValues.port),
         token: formValues.token.trim(),
         remark: formValues.remark.trim() || undefined,
+        system: formValues.system,
       };
       if (editRecord) {
         await updateConnection({ id: editRecord.id, ...payload });
@@ -242,7 +246,11 @@ function ConnectionManage() {
         message.success(t('connectionManage.createSuccess'));
       }
       setModalOpen(false);
-      loadConnections();
+      if (formValues.system !== currentSystem) {
+        await switchSystem(formValues.system);
+      } else {
+        loadConnections();
+      }
     } catch (err) {
       message.error(err.message || t('connectionManage.saveFailed'));
       if (!editRecord) {
@@ -501,6 +509,20 @@ function ConnectionManage() {
         destroyOnHidden
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', padding: '8px 0' }}>
+          <div>
+            <label style={{ display: 'block', marginBottom: '4px', fontSize: '13px', color: '#666' }}>
+              {t('connectionManage.system')} *
+            </label>
+            <Select
+              value={formValues.system}
+              style={{ width: '100%' }}
+              onChange={(system) => setFormValues({ ...formValues, system })}
+              options={['wparse', 'wfusion-sec', 'wfusion-metrics'].map((system) => ({
+                value: system,
+                label: t(`navigation.system.${system}`),
+              }))}
+            />
+          </div>
           <div>
             <label style={{ display: 'block', marginBottom: '4px', fontSize: '13px', color: '#666' }}>
               {t('connectionManage.name')}

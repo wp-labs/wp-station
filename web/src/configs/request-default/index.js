@@ -10,15 +10,7 @@ const defaultRequestConfig = {
   },
   interceptors: {
     request: {
-      onConfig: (config) => {
-        // 可以在这里添加通用请求头
-        config.headers = config.headers || {};
-        const username = sessionStorage.getItem('username');
-        if (username) {
-          config.headers['X-Operator'] = encodeURIComponent(username);
-        }
-        return config;
-      },
+      onConfig: (config) => config,
       onError: (error) => {
         console.error('请求拦截器错误:', error);
         return normalizeError(error);
@@ -30,8 +22,7 @@ const defaultRequestConfig = {
         return response;
       },
       onError: (error) => {
-        // 仅处理未认证，其它异常由全局异常模块处理
-        // TODO: 处理未认证的逻辑
+        // 其它异常由全局异常模块处理
         return normalizeError(error);
       },
     },

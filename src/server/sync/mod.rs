@@ -1,149 +1,221 @@
-//! Gitea 同步辅助模块。
+//! 远端 Git 同步与发布辅助模块。
 //!
-//! 统一处理双仓库的初始化、同步、删除同步和基线 tag 管理。
-//! 双系统改造后，仓库选择全部通过 `system + area/group` 解析。
+//! 统一处理四个配置远端的初始化、同步、删除同步和版本 tag 管理。
+//! 仓库选择通过 `system + area/group` 解析，所有 Station 提交都进入版本分支。
 
 mod publish;
 mod setup;
 
-use crate::db::{ReleaseGroup, RuleType};
+use crate::db::{
+    ReleaseGroup, RuleType, find_latest_draft_release, find_release_git_targets,
+    find_workspace_git_sync_states, release_workspace_git_lock, renew_workspace_git_lock,
+    try_acquire_workspace_git_lock,
+};
 use crate::error::AppError;
 use crate::server::{RepoLayout, Setting};
+use crate::utils::format_beijing_time;
 use crate::utils::{ProjectArea, SystemKind, layout_for_system};
-use gitea::{GiteaClient, GiteaConfig};
 use std::path::PathBuf;
+use tokio::sync::{Mutex, MutexGuard};
+use tokio::task::JoinHandle;
+use wp_git::{GitClient, GitConfig};
 
-pub use self::publish::{get_next_version, push_and_tag_release};
-pub use self::setup::{ensure_project_repositories, init_gitea_repo};
+pub(crate) use self::publish::get_next_version_for_system_locked;
+pub use self::publish::{
+    get_next_version, get_next_version_for_system, push_and_tag_release,
+    push_and_tag_release_groups,
+};
+pub(crate) use self::setup::activate_release_branch;
+pub use self::setup::{
+    ensure_project_repositories, init_git_repositories, reconcile_release_workspace,
+    resolve_release_conflict, spawn_git_remote_sync_task,
+};
 
-#[derive(Debug, Clone)]
-pub struct RestoreCandidates {
-    pub models_previous_head: Option<String>,
-    pub infra_previous_head: Option<String>,
-    pub models_candidate_commit: Option<String>,
-    pub infra_candidate_commit: Option<String>,
+/// 发布记录页展示的单仓库远端对账快照。
+#[derive(Debug, serde::Serialize)]
+pub struct WorkspaceGitSyncStatus {
+    pub repo: String,
+    pub status: String,
+    pub remote_main_sha: Option<String>,
+    pub active_branch: Option<String>,
+    pub active_branch_sha: Option<String>,
+    pub last_successful_tag: Option<String>,
+    pub error_message: Option<String>,
+    pub last_synced_at: Option<String>,
+    pub updated_at: String,
 }
 
-/// 从历史仓库标签创建还原候选提交，仅推送目标标签，不移动 main。
-///
-/// 只有用户选择的仓库会参与候选提交。选择 models 时不读取、不校验、
-/// 不创建 infra 候选；选择 all 时才按 models → infra 一起准备。
-pub fn prepare_restore_candidates(
+/// 查询某工作区最近一次远端对账结果。
+pub async fn get_workspace_git_sync_status(
     system: SystemKind,
-    source_version: &str,
-    target_version: &str,
-    groups: &[ReleaseGroup],
-) -> Result<RestoreCandidates, AppError> {
+) -> Result<Vec<WorkspaceGitSyncStatus>, AppError> {
+    find_workspace_git_sync_states(system)
+        .await
+        .map(|states| {
+            states
+                .into_iter()
+                .map(|state| WorkspaceGitSyncStatus {
+                    repo: state.repo,
+                    status: state.status,
+                    remote_main_sha: state.remote_main_sha,
+                    active_branch: state.active_branch,
+                    active_branch_sha: state.active_branch_sha,
+                    last_successful_tag: state.last_successful_tag,
+                    error_message: state.error_message,
+                    last_synced_at: state.last_synced_at.map(format_beijing_time),
+                    updated_at: format_beijing_time(state.updated_at),
+                })
+                .collect()
+        })
+        .map_err(AppError::from)
+}
+
+/// 全部设备成功后，才把本地已部署文件推进到这次发布的提交。
+pub async fn promote_local_deployed_worktree(
+    release_id: i32,
+    system: SystemKind,
+) -> Result<(), AppError> {
+    let _workspace_lock = lock_workspace_git(system).await?;
     let setting = Setting::load();
+    let client = build_git_client(&setting)?;
     let layout = layout_for_system(system).as_repo_layout();
-    let client = build_gitea_client(&setting)?;
-    let mut candidates = RestoreCandidates {
-        models_previous_head: None,
-        infra_previous_head: None,
-        models_candidate_commit: None,
-        infra_candidate_commit: None,
+    for target in find_release_git_targets(release_id).await? {
+        if target.phase != "TAG_PUSHED" {
+            continue;
+        }
+        let Some(sha) = target.final_main_sha else {
+            continue;
+        };
+        let path = match target.repo.as_str() {
+            "wparse-models" | "wfusion-sec" | "wfusion-ops" => &layout.models_root,
+            "wparse-infra" => &layout.infra_root,
+            _ => continue,
+        };
+        let repo = client.open(path).map_err(AppError::git)?;
+        if repo
+            .status()
+            .map_err(AppError::git)?
+            .iter()
+            .any(|entry| entry.status.bits() != 0)
+        {
+            return Err(AppError::git(format!(
+                "本地已部署目录存在未提交改动，不能推进到版本 {}: repo={}",
+                target.version, target.repo
+            )));
+        }
+        repo.raw_repo()
+            .checkout_deployed_commit(&sha)
+            .map_err(AppError::git)?;
+    }
+    Ok(())
+}
+
+static WPARSE_GIT_LOCK: Mutex<()> = Mutex::const_new(());
+static WFUSION_SEC_GIT_LOCK: Mutex<()> = Mutex::const_new(());
+static WFUSION_METRICS_GIT_LOCK: Mutex<()> = Mutex::const_new(());
+static NEXT_GIT_LOCK_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+const GIT_LOCK_LEASE_SECONDS: i64 = 180;
+const GIT_LOCK_RENEW_SECONDS: u64 = 45;
+
+/// 持有期间通过数据库租约阻止其他 Station 进程修改相同工作区。
+pub(crate) struct WorkspaceGitLockGuard {
+    _local_guard: MutexGuard<'static, ()>,
+    system: SystemKind,
+    owner: String,
+    renewal_task: JoinHandle<()>,
+}
+
+impl Drop for WorkspaceGitLockGuard {
+    fn drop(&mut self) {
+        self.renewal_task.abort();
+        let system = self.system;
+        let owner = self.owner.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                if let Err(error) = release_workspace_git_lock(system, &owner).await {
+                    warn!(
+                        "释放工作区 Git 租约失败: system={}, error={}",
+                        system.as_ref(),
+                        error
+                    );
+                }
+            });
+        }
+    }
+}
+
+/// 同一工作区共享 Git 工作树和版本引用，所有会改写它们的流程必须串行执行。
+pub(crate) async fn lock_workspace_git(
+    system: SystemKind,
+) -> Result<WorkspaceGitLockGuard, AppError> {
+    let local_guard = match system {
+        SystemKind::Wparse => WPARSE_GIT_LOCK.lock().await,
+        SystemKind::WfusionSec => WFUSION_SEC_GIT_LOCK.lock().await,
+        SystemKind::WfusionMetrics => WFUSION_METRICS_GIT_LOCK.lock().await,
     };
-
-    for group in groups {
-        let (path, label) = match group {
-            ReleaseGroup::Models => (&layout.models_root, "models"),
-            ReleaseGroup::Infra => (&layout.infra_root, "infra"),
-        };
-        let repo = client
-            .open(path)
-            .map_err(|error| AppError::git(format!("打开 {label} 仓库失败: {error}")))?;
-        ensure_repo_tag_with_open_repo(&repo, source_version, label)?;
-        let (previous_head, candidate_commit) = repo
-            .create_candidate_from_tag(
-                source_version,
-                target_version,
-                &format!("Restore {source_version} as {target_version}"),
-            )
-            .map_err(|error| AppError::git(format!("创建 {label} 候选版本失败: {error}")))?;
-        match group {
-            ReleaseGroup::Models => {
-                candidates.models_previous_head = Some(previous_head);
-                candidates.models_candidate_commit = Some(candidate_commit);
+    let now_nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let sequence = NEXT_GIT_LOCK_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let owner = format!("station-{}-{now_nanos}-{sequence}", std::process::id());
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        match try_acquire_workspace_git_lock(system, &owner, GIT_LOCK_LEASE_SECONDS).await? {
+            true => break,
+            false if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             }
-            ReleaseGroup::Infra => {
-                candidates.infra_previous_head = Some(previous_head);
-                candidates.infra_candidate_commit = Some(candidate_commit);
+            false => {
+                return Err(AppError::git(format!(
+                    "等待工作区 Git 租约超时: system={}",
+                    system.as_ref()
+                )));
             }
         }
     }
 
-    Ok(candidates)
-}
-
-/// 将指定分组的候选提交提升为正式 main。
-pub fn promote_restore_candidate(
-    system: SystemKind,
-    group: ReleaseGroup,
-    expected_head: &str,
-    candidate_commit: &str,
-) -> Result<(), AppError> {
-    let setting = Setting::load();
-    let layout = layout_for_system(system).as_repo_layout();
-    let client = build_gitea_client(&setting)?;
-    let path = repo_path_for_group(&layout, group);
-    let repo = client
-        .open(&path)
-        .map_err(|error| AppError::git(format!("打开候选仓库失败: {error}")))?;
-    repo.promote_candidate(expected_head, candidate_commit)
-        .map_err(|error| AppError::git(format!("提升候选版本失败: {error}")))
-}
-
-/// 清理尚未提升为正式版本的还原候选标签。
-///
-/// 失败还原不能把临时版本留在 Gitea，否则后续版本选择和人工排查都会把
-/// 未发布内容误认为正式版本。候选提交本身由 Git 垃圾回收处理，不需要额外删除。
-pub fn cleanup_restore_candidates(
-    system: SystemKind,
-    target_version: &str,
-    groups: &[ReleaseGroup],
-) -> Result<(), AppError> {
-    let setting = Setting::load();
-    let layout = layout_for_system(system).as_repo_layout();
-    let client = build_gitea_client(&setting)?;
-    let mut errors = Vec::new();
-
-    for group in groups {
-        let path = match group {
-            ReleaseGroup::Models => layout.models_root.clone(),
-            ReleaseGroup::Infra => layout.infra_root.clone(),
-        };
-        let repo = client
-            .open(&path)
-            .map_err(|error| AppError::git(format!("打开 {} 仓库失败: {error}", group.as_ref())))?;
-        if let Err(error) = repo.delete_remote_tag(target_version) {
-            errors.push(format!("{} 远程标签: {error}", group.as_ref()));
+    let renewal_owner = owner.clone();
+    let renewal_task = tokio::spawn(async move {
+        let mut interval =
+            tokio::time::interval(std::time::Duration::from_secs(GIT_LOCK_RENEW_SECONDS));
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            match renew_workspace_git_lock(system, &renewal_owner, GIT_LOCK_LEASE_SECONDS).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    error!(
+                        "工作区 Git 租约已被其他进程取代: system={}",
+                        system.as_ref()
+                    );
+                    break;
+                }
+                Err(error) => {
+                    error!(
+                        "续期工作区 Git 租约失败: system={}, error={}",
+                        system.as_ref(),
+                        error
+                    );
+                }
+            }
         }
-        if let Err(error) = repo.delete_tag(target_version) {
-            errors.push(format!("{} 本地标签: {error}", group.as_ref()));
-        }
-    }
+    });
 
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(AppError::git(format!(
-            "清理还原候选标签失败: {}",
-            errors.join("; ")
-        )))
-    }
+    Ok(WorkspaceGitLockGuard {
+        _local_guard: local_guard,
+        system,
+        owner,
+        renewal_task,
+    })
 }
 
-/// 构造 Gitea 客户端。
-fn build_gitea_client(setting: &Setting) -> Result<GiteaClient, AppError> {
-    let gitea_config = GiteaConfig::new(
-        setting.gitea.base_url.clone(),
-        setting.gitea.username.clone(),
-        setting.gitea.password.clone(),
-    )
-    .with_branch("main".to_string());
+/// 构造通用 Git 客户端；凭据只参与 Git transport，不调用托管平台 API。
+pub(crate) fn build_git_client(setting: &Setting) -> Result<GitClient, AppError> {
+    let git_config = GitConfig::new(setting.git.username.clone(), setting.git.password.clone())
+        .with_branch("main".to_string());
 
-    GiteaClient::new(gitea_config)
-        .map_err(|e| AppError::internal(format!("创建 Gitea 客户端失败: {}", e)))
+    Ok(GitClient::new(git_config))
 }
 
 /// 根据发布分组返回对应的本地仓库目录。
@@ -162,89 +234,69 @@ fn area_from_group(group: ReleaseGroup) -> ProjectArea {
     }
 }
 
-/// 是否通过环境变量跳过 Gitea 同步。
-fn should_skip_gitea_sync() -> bool {
-    std::env::var("WARP_STATION_SKIP_GITEA")
+/// 是否通过环境变量跳过 Git 同步。
+fn should_skip_git_sync() -> bool {
+    std::env::var("WP_STATION_SKIP_GIT_SYNC")
+        .or_else(|_| std::env::var("WARP_STATION_SKIP_GITEA"))
         .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
         .unwrap_or(false)
 }
 
-/// 同步指定分组仓库到 Gitea（支持自动处理冲突）
-pub async fn sync_to_gitea(
+/// 将指定分组的配置提交到当前本地草稿版本分支。
+pub async fn sync_to_git(
     commit_message: &str,
     system: SystemKind,
     group: ReleaseGroup,
 ) -> Result<(), AppError> {
-    if should_skip_gitea_sync() {
+    if should_skip_git_sync() {
         info!(
-            "跳过 Gitea 同步: group={}, reason=WARP_STATION_SKIP_GITEA",
+            "跳过 Git 同步: group={}, reason=WP_STATION_SKIP_GIT_SYNC",
             group.as_ref()
         );
         return Ok(());
     }
 
+    let _workspace_lock = lock_workspace_git(system).await?;
+
     let setting = Setting::load();
     let layout = layout_for_system(system).as_repo_layout();
-    let gitea_client = build_gitea_client(&setting)?;
+    let git_client = build_git_client(&setting)?;
     let project_path = repo_path_for_group(&layout, group);
-    publish::sync_repo_with_retry(
-        &gitea_client,
+    let draft = match find_latest_draft_release(system).await? {
+        Some(draft) => draft,
+        None => crate::server::refresh_draft_release_logic_locked(system, None).await?,
+    };
+    setup::activate_release_branch(&git_client, system, &draft.version).await?;
+    publish::sync_repository_to_branch(
+        &git_client,
         &project_path,
         commit_message,
+        &draft.version,
         system,
         area_from_group(group),
-    )
+    )?;
+    setup::persist_current_draft_sources(system, draft.id, &draft.version).await
 }
 
-/// 同步所有仓库到 Gitea。
-pub async fn sync_to_gitea_all(commit_message: &str, system: SystemKind) -> Result<(), AppError> {
-    sync_to_gitea(commit_message, system, ReleaseGroup::Models).await?;
-    sync_to_gitea(commit_message, system, ReleaseGroup::Infra).await?;
+/// 同步系统下所有逻辑分组到版本分支。
+pub async fn sync_to_git_all(commit_message: &str, system: SystemKind) -> Result<(), AppError> {
+    sync_to_git(commit_message, system, ReleaseGroup::Models).await?;
+    sync_to_git(commit_message, system, ReleaseGroup::Infra).await?;
     Ok(())
 }
 
-/// 同步删除到 Gitea
-pub async fn sync_delete_to_gitea(
+/// 同步规则文件删除到版本分支。
+pub async fn sync_delete_to_git(
     system: SystemKind,
     rule_type: RuleType,
     file_name: &str,
 ) -> Result<(), AppError> {
     let commit_message = format!("删除 {} 文件: {}", rule_type.as_ref(), file_name);
-    sync_to_gitea(
+    sync_to_git(
         &commit_message,
         system,
         ReleaseGroup::from_rule_type(rule_type),
     )
     .await?;
-    Ok(())
-}
-
-fn ensure_repo_tag_with_open_repo(
-    local_repo: &gitea::LocalRepository,
-    version: &str,
-    repo_label: &str,
-) -> Result<(), AppError> {
-    if !local_repo
-        .list_tags()
-        .map_err(|e| AppError::internal(format!("读取仓库标签失败: {}", e)))?
-        .iter()
-        .any(|tag| tag == version)
-    {
-        local_repo
-            .fetch_tags()
-            .map_err(|e| AppError::internal(format!("拉取发布标签失败: {}", e)))?;
-    }
-
-    let has_tag = local_repo
-        .list_tags()
-        .map_err(|e| AppError::internal(format!("读取仓库标签失败: {}", e)))?
-        .iter()
-        .any(|tag| tag == version);
-    if !has_tag {
-        return Err(AppError::validation(format!(
-            "Gitea 仓库缺少发布标签: repo={}, version={}",
-            repo_label, version
-        )));
-    }
     Ok(())
 }

@@ -1,7 +1,7 @@
 export const DEFAULT_SYSTEM = 'wparse';
 export const SHARED_SYSTEM = DEFAULT_SYSTEM;
 export const SYSTEM_STORAGE_KEY = 'warpstation_current_system';
-export const AVAILABLE_SYSTEMS = Object.freeze(['wparse', 'wfusion']);
+export const AVAILABLE_SYSTEMS = Object.freeze(['wparse', 'wfusion-sec', 'wfusion-metrics']);
 
 let currentSystem = DEFAULT_SYSTEM;
 const systemListeners = new Set();
@@ -11,9 +11,16 @@ function isBrowser() {
 }
 
 export function normalizeSystem(system) {
-  const normalized =
+  let normalized =
     typeof system === 'string' && system.trim() ? system.trim().toLowerCase() : DEFAULT_SYSTEM;
+  if (normalized === 'wfusion' || normalized === 'wfusion_sec') {
+    normalized = 'wfusion-sec';
+  }
   return AVAILABLE_SYSTEMS.includes(normalized) ? normalized : DEFAULT_SYSTEM;
+}
+
+export function isWfusionSystem(system) {
+  return normalizeSystem(system).startsWith('wfusion-');
 }
 
 function notifySystemListeners() {

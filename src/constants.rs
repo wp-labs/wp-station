@@ -4,12 +4,8 @@
 //! 避免在多个模块中重复硬编码。
 
 pub mod project {
-    /// 所有系统仓库都挂在 gitea 目录下，按 system__area 命名。
-    pub const DIR_GITEA_ROOT: &str = "gitea";
-    pub const REPO_WPARSE_MODELS: &str = "wparse__models";
-    pub const REPO_WPARSE_INFRA: &str = "wparse__infra";
-    pub const REPO_WFUSION_MODELS: &str = "wfusion__models";
-    pub const REPO_WFUSION_INFRA: &str = "wfusion__infra";
+    /// 所有工作区的本地 Git 检出目录。
+    pub const DIR_GIT_ROOT: &str = "git_repos";
 
     /// 项目核心配置目录结构：规则模型、基础设施配置、connector 模板与 topology 拓扑都从这里展开。
     pub const DIR_CONF: &str = "conf";
@@ -258,8 +254,8 @@ pub mod warparse {
     pub const STATUS_PATH: &str = "/admin/v1/runtime/status";
 }
 
-pub mod gitea {
-    /// Gitea 基线版本使用的保留 tag 名称，用于定位默认对比基线。
+pub mod git {
+    /// 历史基线 tag；远端未提供时 diff 从空树开始。
     pub const REPO_BASELINE_TAG: &str = "v1.0.0";
 }
 

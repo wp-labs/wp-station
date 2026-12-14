@@ -3,7 +3,6 @@
 //! 负责双仓库项目中的规则、配置、知识库文件读写、扫描和快照加载，
 //! 是文件系统与业务层之间的桥梁。
 
-mod defaults;
 mod files;
 mod snapshot;
 
@@ -24,11 +23,6 @@ use crate::db::RuleType;
 use crate::error::AppError;
 use crate::server::{RepoLayout, Setting};
 
-pub use self::defaults::{
-    init_default_configs_to_infra, init_default_configs_to_infra_for_system,
-    init_default_configs_to_models, init_default_configs_to_models_for_system,
-    runtime_default_configs_dir,
-};
 pub use self::files::{
     delete_knowledge_from_project, delete_rule_from_project, list_knowledge_dirs, list_rule_files,
     read_knowdb_config, read_knowledge_files, read_rule_content, read_wpl_sample_content,

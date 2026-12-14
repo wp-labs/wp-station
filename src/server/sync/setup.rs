@@ -1,405 +1,1117 @@
-//! Gitea 仓库初始化与准备逻辑。
+//! 远端 Git 仓库准备与草稿对账。
 
-use std::path::Path;
+use chrono::Utc;
+use sea_orm::{ActiveModelTrait, ConnectionTrait, DbBackend, EntityTrait, Set, TransactionTrait};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use wp_station_migrations::entity::{release, release_git_target};
 
-use crate::constants::gitea::REPO_BASELINE_TAG;
-use crate::db::ReleaseGroup;
+use crate::db::{
+    ReleaseGroup, find_all_releases, find_latest_draft_release,
+    find_latest_successful_release_by_group, find_release_git_targets, get_pool,
+    record_draft_git_source, record_workspace_git_sync_failure, record_workspace_git_sync_success,
+};
 use crate::error::AppError;
-use crate::server::{RepoStartupStrategy, Setting};
-use crate::utils::{SystemKind, all_system_layouts, layout_for_system, repo_name};
-use gitea::GiteaClient;
+use crate::server::{Setting, refresh_draft_release_logic_locked};
+use crate::utils::{ProjectArea, SystemKind, all_system_layouts, layout_for_system, repo_name};
+use wp_git::GitClient;
 
-/// 初始化双仓库 Gitea 仓库和基线 tag。
-///
-/// 当前默认先初始化 `wparse` 两个主仓库，`wfusion` 仓库由统一检查流程补齐。
-pub async fn init_gitea_repo() -> Result<(), AppError> {
-    if super::should_skip_gitea_sync() {
-        info!("跳过 Gitea 仓库初始化: reason=WARP_STATION_SKIP_GITEA");
+const LOCAL_BASELINE_REF: &str = "refs/station/local-baseline";
+const DEPLOYED_BRANCH: &str = "station-deployed";
+
+#[derive(Clone)]
+struct RepoSpec {
+    system: SystemKind,
+    area: ProjectArea,
+    path: PathBuf,
+    url: String,
+}
+
+/// 固定本地目录由 `repo_name` 决定，远端地址单独从 `[git]` 配置读取。
+fn configured_repositories(setting: &Setting) -> Vec<RepoSpec> {
+    let mut repos = Vec::new();
+    for system in [
+        SystemKind::Wparse,
+        SystemKind::WfusionSec,
+        SystemKind::WfusionMetrics,
+    ] {
+        let layout = layout_for_system(system).as_repo_layout();
+        if system == SystemKind::Wparse {
+            for area in [ProjectArea::Models, ProjectArea::Infra] {
+                repos.push(RepoSpec {
+                    system,
+                    area,
+                    path: match area {
+                        ProjectArea::Models => layout.models_root.clone(),
+                        ProjectArea::Infra => layout.infra_root.clone(),
+                    },
+                    url: setting.git_remote_url(system, area).trim().to_string(),
+                });
+            }
+        } else {
+            repos.push(RepoSpec {
+                system,
+                area: ProjectArea::Models,
+                path: layout.models_root,
+                url: setting
+                    .git_remote_url(system, ProjectArea::Models)
+                    .trim()
+                    .to_string(),
+            });
+        }
+    }
+    repos
+}
+
+/// 初始化并同步全部四个远端仓库，不从 Station 默认配置补文件。
+pub async fn init_git_repositories() -> Result<(), AppError> {
+    ensure_project_repositories().await
+}
+
+/// 按配置的四个 Git URL 克隆或拉取仓库；第一次切换远端时以新远端 main 为准。
+pub async fn ensure_project_repositories() -> Result<(), AppError> {
+    let setting = Setting::load();
+    let client = super::build_git_client(&setting)?;
+    let specs = configured_repositories(&setting);
+    let repo_root = specs[0]
+        .path
+        .parent()
+        .ok_or_else(|| AppError::git("本地仓库目录无效"))?;
+    // 崩溃或手动创建的空 git_repos 目录仍应执行首次初始化。
+    let first_initialization =
+        !repo_root.exists() || specs.iter().all(|spec| !has_git_metadata(&spec.path));
+    for spec in &specs {
+        let _workspace_lock = super::lock_workspace_git(spec.system).await?;
+        if let Err(error) = ensure_single_repository(&client, spec).await {
+            if first_initialization {
+                let _ = std::fs::remove_dir_all(repo_root);
+            }
+            return Err(error);
+        }
+    }
+    if first_initialization {
+        if let Err(error) = reset_release_history_and_seed_baseline(&client, &specs).await {
+            let _ = std::fs::remove_dir_all(repo_root);
+            return Err(error);
+        }
         return Ok(());
     }
 
+    // 启动恢复已有草稿的版本分支，让文件操作落在草稿分支上。
+    for layout in all_system_layouts() {
+        let _workspace_lock = super::lock_workspace_git(layout.system).await?;
+        if let Some(draft) = find_latest_draft_release(layout.system).await? {
+            activate_release_branch(&client, layout.system, &draft.version).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn reset_release_history_and_seed_baseline(
+    client: &GitClient,
+    specs: &[RepoSpec],
+) -> Result<(), AppError> {
+    let now = Utc::now();
+    let pool = get_pool();
+    let transaction = pool.inner().begin().await.map_err(AppError::internal)?;
+    for statement in [
+        "UPDATE devices SET last_release_id = NULL",
+        "DELETE FROM release_restore_jobs",
+        "DELETE FROM release_git_targets",
+        "DELETE FROM release_targets",
+        "DELETE FROM sandbox_runs WHERE release_id IS NOT NULL",
+        "DELETE FROM releases",
+        "DELETE FROM workspace_git_sync_states",
+    ] {
+        transaction
+            .execute_unprepared(statement)
+            .await
+            .map_err(AppError::internal)?;
+    }
+    // 基线仅用于内部比较，不占用用户可见发布记录的正数 ID。
+    for (baseline_id, system) in [
+        SystemKind::Wparse,
+        SystemKind::WfusionSec,
+        SystemKind::WfusionMetrics,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let baseline_id = -1 - baseline_id as i32;
+        release::Entity::insert(release::ActiveModel {
+            id: Set(baseline_id),
+            system: Set(system.as_ref().to_string()),
+            version: Set("v1.0.0".to_string()),
+            release_group: Set("all".to_string()),
+            status: Set("PASS".to_string()),
+            pipeline: Set(Some("__station_baseline__".to_string())),
+            created_at: Set(now),
+            updated_at: Set(now),
+            published_at: Set(Some(now)),
+            ..Default::default()
+        })
+        .exec_without_returning(&transaction)
+        .await
+        .map_err(AppError::internal)?;
+        for spec in specs.iter().filter(|spec| spec.system == system) {
+            let repo = client.open(&spec.path).map_err(AppError::git)?;
+            let sha = repo
+                .raw_repo()
+                .raw_repo()
+                .revparse_single("refs/heads/main")
+                .map_err(AppError::git)?
+                .id()
+                .to_string();
+            release_git_target::ActiveModel {
+                release_id: Set(baseline_id),
+                system: Set(system.as_ref().to_string()),
+                repo: Set(release_target_alias(system, spec.area).to_string()),
+                version: Set("v1.0.0".to_string()),
+                phase: Set("BASELINE".to_string()),
+                base_main_sha: Set(Some(sha.clone())),
+                branch_sha: Set(Some(sha.clone())),
+                final_main_sha: Set(Some(sha)),
+                tag_sha: Set(None),
+                attempt_no: Set(0),
+                error_message: Set(None),
+                started_at: Set(now),
+                updated_at: Set(now),
+                completed_at: Set(Some(now)),
+                ..Default::default()
+            }
+            .insert(&transaction)
+            .await
+            .map_err(AppError::internal)?;
+        }
+    }
+    // SQLite 删除记录不会重置 AUTOINCREMENT。保留 1 作为起点，首条可见草稿从 2 开始。
+    if transaction.get_database_backend() == DbBackend::Sqlite {
+        transaction
+            .execute_unprepared("DELETE FROM sqlite_sequence WHERE name = 'releases'")
+            .await
+            .map_err(AppError::internal)?;
+        transaction
+            .execute_unprepared("INSERT INTO sqlite_sequence (name, seq) VALUES ('releases', 1)")
+            .await
+            .map_err(AppError::internal)?;
+    }
+    transaction.commit().await.map_err(AppError::internal)?;
+    info!("四个远端仓库初始化成功，已清空旧发布记录并建立隐藏的 v1.0.0 基线");
+    Ok(())
+}
+
+/// 对指定工作区拉取远端，并按成功版本判断是否需要新草稿。
+pub async fn reconcile_release_workspace(system: SystemKind) -> Result<Option<String>, AppError> {
+    let repo_root = layout_for_system(SystemKind::Wparse)
+        .models_root
+        .parent()
+        .ok_or_else(|| AppError::git("本地仓库目录无效"))?
+        .to_path_buf();
+    if !repo_root.exists() {
+        ensure_project_repositories().await?;
+        crate::server::spawn_release_task_runner(Setting::load().admin_api.clone());
+        spawn_git_remote_sync_task();
+        return Ok(None);
+    }
+    let _workspace_lock = super::lock_workspace_git(system).await?;
     let setting = Setting::load();
-    let gitea_client = super::build_gitea_client(&setting)
-        .map_err(|e| AppError::internal(format!("无法连接 Gitea: {}", e)))?;
-    let layout = layout_for_system(SystemKind::Wparse).as_repo_layout();
-    for group in [ReleaseGroup::Models, ReleaseGroup::Infra] {
-        let project_path = super::repo_path_for_group(&layout, group);
-        ensure_single_project_repository(
-            &setting,
-            &gitea_client,
-            SystemKind::Wparse,
-            group,
-            &project_path,
+    let client = super::build_git_client(&setting)?;
+    let specs = configured_repositories(&setting)
+        .into_iter()
+        .filter(|spec| spec.system == system)
+        .collect::<Vec<_>>();
+    for spec in &specs {
+        ensure_single_repository(&client, spec).await?;
+    }
+
+    let draft = find_latest_draft_release(system).await?;
+    if draft.is_none() && has_unreleased_changes(&client, system, &specs).await? {
+        let created = refresh_draft_release_logic_locked(system, None).await?;
+        activate_release_branch(&client, system, &created.version).await?;
+        persist_draft_sources(&client, &specs, created.id, &created.version).await?;
+        info!(
+            "远端更新已生成草稿: system={}, version={}",
+            system.as_ref(),
+            created.version
+        );
+        return Ok(Some(created.version));
+    }
+
+    if let Some(draft) = draft {
+        // 先检查整个工作区，再更新任何一个仓库的草稿分支，避免双仓库只更新一半。
+        for spec in &specs {
+            let repo = client.open(&spec.path).map_err(AppError::git)?;
+            repo.raw_repo()
+                .check_version_branch_merge(&draft.version)
+                .map_err(|error| {
+                    AppError::git(format!(
+                        "同步草稿存在冲突: system={}, area={}, error={error}",
+                        system.as_ref(),
+                        spec.area.as_ref()
+                    ))
+                })?;
+        }
+        // 同步只更新远端 main；草稿候选保持本地内容供详情比较，
+        // 合并操作推迟到发布或用户明确选择整个差异时。
+        persist_draft_sources(&client, &specs, draft.id, &draft.version).await?;
+        return Ok(Some(draft.version));
+    }
+
+    Ok(None)
+}
+
+pub async fn resolve_release_conflict(
+    system: SystemKind,
+    release_id: i32,
+    use_remote: bool,
+) -> Result<(), AppError> {
+    let _workspace_lock = super::lock_workspace_git(system).await?;
+    let draft = find_latest_draft_release(system)
+        .await?
+        .filter(|draft| draft.id == release_id)
+        .ok_or_else(|| AppError::validation("只能处理当前草稿的远端差异"))?;
+    let setting = Setting::load();
+    let client = super::build_git_client(&setting)?;
+    let specs = configured_repositories(&setting)
+        .into_iter()
+        .filter(|spec| spec.system == system)
+        .collect::<Vec<_>>();
+    for spec in &specs {
+        let repo = client.open(&spec.path).map_err(AppError::git)?;
+        if repo
+            .status()
+            .map_err(AppError::git)?
+            .iter()
+            .any(|entry| entry.status.bits() != 0)
+        {
+            return Err(AppError::validation(
+                "本地存在未提交配置，请先保存再选择整个差异",
+            ));
+        }
+        repo.raw_repo().fetch_all().map_err(AppError::git)?;
+        repo.raw_repo()
+            .fast_forward_main_from_origin()
+            .map_err(AppError::git)?;
+    }
+    for spec in &specs {
+        let repo = client.open(&spec.path).map_err(AppError::git)?;
+        repo.raw_repo()
+            .resolve_version_branch(&draft.version, use_remote)
+            .map_err(AppError::git)?;
+    }
+    persist_draft_sources(&client, &specs, draft.id, &draft.version).await
+}
+
+async fn persist_draft_sources(
+    client: &GitClient,
+    specs: &[RepoSpec],
+    release_id: i32,
+    version: &str,
+) -> Result<(), AppError> {
+    for spec in specs {
+        let (remote_main_sha, branch_sha) = {
+            let repo = client.open(&spec.path).map_err(AppError::git)?;
+            let raw = repo.raw_repo().raw_repo();
+            let remote_main_sha = raw
+                .revparse_single("refs/remotes/origin/main")
+                .map_err(AppError::git)?
+                .id()
+                .to_string();
+            let branch_sha = raw
+                .revparse_single(&format!("refs/heads/{version}"))
+                .map_err(AppError::git)?
+                .id()
+                .to_string();
+            (remote_main_sha, branch_sha)
+        };
+        record_draft_git_source(
+            release_id,
+            spec.system,
+            release_target_alias(spec.system, spec.area),
+            version,
+            &remote_main_sha,
+            &branch_sha,
         )
         .await?;
     }
+    Ok(())
+}
+
+pub(super) async fn persist_current_draft_sources(
+    system: SystemKind,
+    release_id: i32,
+    version: &str,
+) -> Result<(), AppError> {
+    let setting = Setting::load();
+    let client = super::build_git_client(&setting)?;
+    let specs = configured_repositories(&setting)
+        .into_iter()
+        .filter(|spec| spec.system == system)
+        .collect::<Vec<_>>();
+    persist_draft_sources(&client, &specs, release_id, version).await
+}
+
+fn release_target_alias(system: SystemKind, area: ProjectArea) -> &'static str {
+    if system == SystemKind::WfusionMetrics {
+        "wfusion-ops"
+    } else {
+        repo_name(system, area)
+    }
+}
+
+/// 每五分钟对远端 main 做一次对账，远端有新提交时创建或更新工作区草稿。
+pub fn spawn_git_remote_sync_task() {
+    tokio::spawn(async {
+        const SYNC_INTERVAL: Duration = Duration::from_secs(300);
+        info!(
+            "定时 Git 对账任务已启动: interval_secs={}",
+            SYNC_INTERVAL.as_secs()
+        );
+        let mut interval = tokio::time::interval(SYNC_INTERVAL);
+        interval.tick().await;
+        loop {
+            let started = std::time::Instant::now();
+            let mut succeeded = 0;
+            let mut failed = 0;
+            for system in [
+                SystemKind::Wparse,
+                SystemKind::WfusionSec,
+                SystemKind::WfusionMetrics,
+            ] {
+                match reconcile_release_workspace(system).await {
+                    Ok(draft) => {
+                        succeeded += 1;
+                        debug!(
+                            "定时 Git 对账完成: system={}, draft={}",
+                            system.as_ref(),
+                            draft.as_deref().unwrap_or("none")
+                        );
+                    }
+                    Err(error) => {
+                        failed += 1;
+                        warn!(
+                            "定时 Git 对账失败: system={}, error={}",
+                            system.as_ref(),
+                            error
+                        );
+                    }
+                }
+            }
+            info!(
+                "定时 Git 对账完成: succeeded={}, failed={}, elapsed_ms={}",
+                succeeded,
+                failed,
+                started.elapsed().as_millis()
+            );
+            interval.tick().await;
+        }
+    });
+}
+
+/// 为指定系统的当前草稿准备并切换所有关联仓库的版本分支。
+pub(super) async fn prepare_release_branch(
+    system: SystemKind,
+    version: &str,
+) -> Result<(), AppError> {
+    let setting = Setting::load();
+    let client = super::build_git_client(&setting)?;
+    for spec in configured_repositories(&setting)
+        .into_iter()
+        .filter(|spec| spec.system == system)
+    {
+        let repo = client.open(&spec.path).map_err(AppError::git)?;
+        let is_dirty = repo
+            .status()
+            .map_err(AppError::git)?
+            .iter()
+            .any(|status| status.status.bits() != 0);
+        if is_dirty {
+            preserve_dirty_worktree_on_release_branch(&repo, version)?;
+            continue;
+        }
+        repo.raw_repo()
+            .fetch_all()
+            .and_then(|_| repo.raw_repo().fast_forward_main_from_origin())
+            .and_then(|_| repo.raw_repo().ensure_version_branch(version))
+            .map_err(|error| {
+                AppError::git(format!(
+                    "准备版本分支失败: system={}, version={}, error={error}",
+                    system.as_ref(),
+                    version
+                ))
+            })?;
+        // 发布前只准备候选引用；实际文件由设备成功后的晋级流程更新。
+    }
+    Ok(())
+}
+
+fn preserve_dirty_worktree_on_release_branch(
+    repo: &wp_git::LocalRepository,
+    version: &str,
+) -> Result<(), AppError> {
+    let raw = repo.raw_repo().raw_repo();
+    let head_name = raw
+        .head()
+        .ok()
+        .and_then(|head| head.shorthand().map(str::to_string));
+    if head_name.as_deref() == Some(version) {
+        return Ok(());
+    }
+    if !matches!(head_name.as_deref(), Some("main" | DEPLOYED_BRANCH)) {
+        return Err(AppError::git(format!(
+            "本地存在未提交改动且当前分支不是已部署分支、main 或草稿分支: version={version}"
+        )));
+    }
+
+    let source_ref = raw
+        .find_reference(&format!(
+            "refs/heads/{}",
+            head_name.as_deref().unwrap_or("main")
+        ))
+        .map_err(AppError::git)?;
+    let source_oid = source_ref
+        .target()
+        .ok_or_else(|| AppError::git("当前分支缺少目标提交"))?;
+    match raw.find_reference(&format!("refs/heads/{version}")) {
+        Ok(branch) if branch.target() == Some(source_oid) => {}
+        Ok(_) => {
+            return Err(AppError::git(format!(
+                "草稿分支与当前分支不同且工作区有未提交改动: version={version}"
+            )));
+        }
+        Err(_) => {
+            let source = raw.find_commit(source_oid).map_err(AppError::git)?;
+            raw.branch(version, &source, false).map_err(AppError::git)?;
+        }
+    }
+    raw.set_head(&format!("refs/heads/{version}"))
+        .map_err(AppError::git)?;
+    Ok(())
+}
+
+async fn ensure_single_repository(client: &GitClient, spec: &RepoSpec) -> Result<(), AppError> {
+    let result = ensure_single_repository_inner(client, spec).await;
+    match result {
+        Ok(()) => {
+            let state = repository_sync_snapshot(client, spec).await?;
+            record_workspace_git_sync_success(
+                spec.system,
+                repo_name(spec.system, spec.area),
+                &state.0,
+                state.1.as_deref(),
+                state.2.as_deref(),
+                state.3.as_deref(),
+            )
+            .await
+            .map_err(AppError::from)?;
+            Ok(())
+        }
+        Err(error) => {
+            let detail = redact_remote_url(&error.to_string(), &spec.url);
+            error!(
+                "项目 Git 仓库同步失败: system={}, area={}, local_repo={}, error={}",
+                spec.system.as_ref(),
+                spec.area.as_ref(),
+                repo_name(spec.system, spec.area),
+                detail
+            );
+            let public_error = safe_workspace_sync_error(&error);
+            if let Err(record_error) = record_workspace_git_sync_failure(
+                spec.system,
+                repo_name(spec.system, spec.area),
+                &public_error.to_string(),
+            )
+            .await
+            {
+                warn!(
+                    "记录 Git 对账失败状态失败: system={}, repo={}, error={}",
+                    spec.system.as_ref(),
+                    repo_name(spec.system, spec.area),
+                    record_error
+                );
+            }
+            Err(public_error)
+        }
+    }
+}
+
+fn safe_workspace_sync_error(error: &AppError) -> AppError {
+    match error {
+        AppError::Validation(message) => AppError::validation(message.clone()),
+        AppError::Git(message)
+            if message.starts_with("无法连接远端 Git 仓库")
+                || message.starts_with("无法访问远端 Git 仓库") =>
+        {
+            AppError::git(message.clone())
+        }
+        _ => AppError::git("Git 仓库同步失败，详细原因请查看 Station 服务端日志"),
+    }
+}
+
+fn redact_remote_url(message: &str, remote_url: &str) -> String {
+    if remote_url.is_empty() {
+        message.to_string()
+    } else {
+        message.replace(remote_url, "<配置的远端仓库>")
+    }
+}
+
+/// 使用固定的本地目录名保存克隆结果；远端仓库名仅来自 `[git]` 配置。
+async fn clone_repository_into_fixed_path(
+    client: &GitClient,
+    spec: &RepoSpec,
+) -> Result<(), AppError> {
+    let staging_path = unique_sibling_path(&spec.path, "clone");
+    match client.clone_existing(&spec.url, &staging_path).await {
+        Ok(repository) => drop(repository),
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&staging_path);
+            return Err(remote_repository_access_error(spec, "克隆", error));
+        }
+    }
+
+    if spec.path.is_dir()
+        && let Err(error) = preserve_local_baseline(client, spec, &staging_path)
+    {
+        let _ = std::fs::remove_dir_all(&staging_path);
+        return Err(error);
+    }
+    if !spec.path.is_dir() {
+        let repo = client.open(&staging_path).map_err(AppError::git)?;
+        if let Err(error) = repo.raw_repo().initialize_deployed_from_main() {
+            let _ = std::fs::remove_dir_all(&staging_path);
+            return Err(AppError::git(error));
+        }
+    }
+
+    let backup_path = if spec.path.exists() {
+        let backup_path = unique_sibling_path(&spec.path, "replace");
+        if let Err(error) = std::fs::rename(&spec.path, &backup_path) {
+            let _ = std::fs::remove_dir_all(&staging_path);
+            return Err(AppError::git(format!(
+                "本地 Git 目录无法备份: local_repo={}, error={error}",
+                repo_name(spec.system, spec.area)
+            )));
+        }
+        Some(backup_path)
+    } else {
+        None
+    };
+
+    if let Err(error) = std::fs::rename(&staging_path, &spec.path) {
+        let restore_error = backup_path
+            .as_ref()
+            .and_then(|backup| std::fs::rename(backup, &spec.path).err());
+        let _ = std::fs::remove_dir_all(&staging_path);
+        if let Some(restore_error) = restore_error {
+            error!(
+                "恢复本地 Git 目录失败: local_repo={}, error={}",
+                repo_name(spec.system, spec.area),
+                restore_error
+            );
+        }
+        return Err(AppError::git(format!(
+            "克隆结果无法写入固定本地目录: local_repo={}, error={error}",
+            repo_name(spec.system, spec.area)
+        )));
+    }
+
+    if let Some(backup_path) = backup_path
+        && let Err(error) = std::fs::remove_dir_all(&backup_path)
+    {
+        warn!(
+            "克隆已完成，但临时替换目录清理失败: path={}, error={error}",
+            backup_path.display()
+        );
+    }
 
     Ok(())
 }
 
-/// 按启动策略确保本地双仓库与 Gitea 远端仓库处于可用状态。
-pub async fn ensure_project_repositories() -> Result<(), AppError> {
-    if super::should_skip_gitea_sync() {
-        info!("跳过 Gitea 仓库检查: reason=WARP_STATION_SKIP_GITEA");
+/// 首次接入时把部署目录做成仅本地的 Git 提交，供草稿比较；不推送该提交。
+fn preserve_local_baseline(
+    client: &GitClient,
+    spec: &RepoSpec,
+    cloned_path: &Path,
+) -> Result<(), AppError> {
+    let repo = client.open(cloned_path).map_err(AppError::git)?;
+    let names: &[&str] = match (spec.system, spec.area) {
+        (SystemKind::Wparse, ProjectArea::Models) => &["models"],
+        (SystemKind::Wparse, ProjectArea::Infra) => &["conf", "connectors", "topology"],
+        _ => &["conf", "connectors", "models", "topology"],
+    };
+    for name in names {
+        let destination = cloned_path.join(name);
+        if destination.exists() {
+            std::fs::remove_dir_all(&destination).map_err(AppError::internal)?;
+        }
+        let source = spec.path.join(name);
+        if source.is_dir() {
+            copy_snapshot_tree(&source, &destination)?;
+        }
+    }
+    repo.add_all().map_err(AppError::git)?;
+    let sha = repo
+        .commit("Station local deployed baseline")
+        .map_err(AppError::git)?;
+    let raw = repo.raw_repo().raw_repo();
+    let oid = raw.revparse_single("HEAD").map_err(AppError::git)?.id();
+    raw.reference(
+        LOCAL_BASELINE_REF,
+        oid,
+        true,
+        "Preserve local deployed baseline",
+    )
+    .map_err(AppError::git)?;
+    let origin_main = raw
+        .revparse_single("refs/remotes/origin/main")
+        .map_err(AppError::git)?
+        .id();
+    raw.reference(
+        &format!("refs/heads/{DEPLOYED_BRANCH}"),
+        oid,
+        true,
+        "Keep deployed configuration checked out",
+    )
+    .map_err(AppError::git)?;
+    raw.set_head(&format!("refs/heads/{DEPLOYED_BRANCH}"))
+        .map_err(AppError::git)?;
+    raw.reference("refs/heads/main", origin_main, true, "Track remote main")
+        .map_err(AppError::git)?;
+    info!(
+        "已保存本地配置基线: system={}, area={}, commit={}",
+        spec.system.as_ref(),
+        spec.area.as_ref(),
+        sha
+    );
+    Ok(())
+}
+
+fn copy_snapshot_tree(source: &Path, destination: &Path) -> Result<(), AppError> {
+    std::fs::create_dir_all(destination).map_err(AppError::internal)?;
+    for entry in std::fs::read_dir(source).map_err(AppError::internal)? {
+        let entry = entry.map_err(AppError::internal)?;
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let source_path = entry.path();
+        let target_path = destination.join(name);
+        if source_path.is_dir() {
+            copy_snapshot_tree(&source_path, &target_path)?;
+        } else if source_path.is_file() {
+            std::fs::copy(&source_path, &target_path).map_err(AppError::internal)?;
+        }
+    }
+    Ok(())
+}
+
+fn unique_sibling_path(target: &Path, purpose: &str) -> PathBuf {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("repository");
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    parent.join(format!(
+        ".{name}.{purpose}-{}-{timestamp}",
+        std::process::id()
+    ))
+}
+
+fn has_git_metadata(path: &Path) -> bool {
+    let git_dir = path.join(".git");
+    git_dir.is_dir() || git_dir.is_file()
+}
+
+fn remote_repository_access_error(
+    spec: &RepoSpec,
+    operation: &str,
+    error: impl std::fmt::Display,
+) -> AppError {
+    let detail = redact_remote_url(&error.to_string(), &spec.url);
+    error!(
+        "远端 Git 仓库访问失败: system={}, area={}, local_repo={}, operation={}, error={}",
+        spec.system.as_ref(),
+        spec.area.as_ref(),
+        repo_name(spec.system, spec.area),
+        operation,
+        detail
+    );
+    AppError::git(format!(
+        "无法连接远端 Git 仓库，请检查仓库地址、用户名/密钥和网络配置: system={}, area={}",
+        spec.system.as_ref(),
+        spec.area.as_ref()
+    ))
+}
+
+async fn repository_sync_snapshot(
+    client: &GitClient,
+    spec: &RepoSpec,
+) -> Result<(String, Option<String>, Option<String>, Option<String>), AppError> {
+    let (remote_main_sha, active_branch, active_branch_sha) = {
+        let repo = client.open(&spec.path).map_err(AppError::git)?;
+        let raw = repo.raw_repo().raw_repo();
+        let remote_main_sha = raw
+            .find_reference("refs/remotes/origin/main")
+            .map_err(AppError::git)?
+            .target()
+            .ok_or_else(|| AppError::git("远端 main 缺少目标提交"))?
+            .to_string();
+        let head = raw.head().map_err(AppError::git)?;
+        (
+            remote_main_sha,
+            head.shorthand().map(str::to_string),
+            head.target().map(|oid| oid.to_string()),
+        )
+    };
+    let last_successful_tag = if spec.system.is_wfusion() {
+        let models =
+            find_latest_successful_release_by_group(spec.system, ReleaseGroup::Models.as_ref())
+                .await?;
+        let infra =
+            find_latest_successful_release_by_group(spec.system, ReleaseGroup::Infra.as_ref())
+                .await?;
+        match (models, infra) {
+            (Some(models), Some(infra)) if infra.published_at > models.published_at => {
+                Some(infra.version)
+            }
+            (Some(models), _) => Some(models.version),
+            (None, Some(infra)) => Some(infra.version),
+            (None, None) => None,
+        }
+    } else {
+        find_latest_successful_release_by_group(spec.system, spec.area.as_ref())
+            .await?
+            .map(|release| release.version)
+    };
+    Ok((
+        remote_main_sha,
+        active_branch,
+        active_branch_sha,
+        last_successful_tag,
+    ))
+}
+
+async fn ensure_single_repository_inner(
+    client: &GitClient,
+    spec: &RepoSpec,
+) -> Result<(), AppError> {
+    if spec.url.is_empty() {
+        return Err(AppError::validation(format!(
+            "未配置 Git 远端地址: system={}, area={}",
+            spec.system.as_ref(),
+            spec.area.as_ref()
+        )));
+    }
+    if let Some(parent) = spec.path.parent() {
+        std::fs::create_dir_all(parent).map_err(AppError::internal)?;
+    }
+
+    if !has_git_metadata(&spec.path) {
+        clone_repository_into_fixed_path(client, spec).await?;
+        info!(
+            "已克隆项目仓库: system={}, area={}, local_repo={}",
+            spec.system.as_ref(),
+            spec.area.as_ref(),
+            repo_name(spec.system, spec.area)
+        );
         return Ok(());
     }
 
-    let setting = Setting::load();
-    let gitea_client = super::build_gitea_client(&setting)
-        .map_err(|e| AppError::internal(format!("无法连接 Gitea: {}", e)))?;
-
-    for system_layout in all_system_layouts() {
-        for group in [ReleaseGroup::Models, ReleaseGroup::Infra] {
-            let project_path = super::repo_path_for_group(&system_layout.as_repo_layout(), group);
-            ensure_single_project_repository(
-                &setting,
-                &gitea_client,
-                system_layout.system,
-                group,
-                &project_path,
-            )
-            .await?;
-        }
-    }
-    Ok(())
-}
-
-/// 确保单个本地仓库与远端仓库状态满足启动要求。
-async fn ensure_single_project_repository(
-    setting: &Setting,
-    gitea_client: &GiteaClient,
-    system: SystemKind,
-    group: ReleaseGroup,
-    project_path: &Path,
-) -> Result<(), AppError> {
-    let repo_name = repo_name(system, super::area_from_group(group));
-    let local_has_repo = project_path.join(".git").is_dir();
-    let remote_repo = gitea_client.get_repo(repo_name).await.map_err(|e| {
-        AppError::internal(format!(
-            "查询远程仓库失败: repo_name={}, error={}",
-            repo_name, e
-        ))
-    })?;
-    let remote_exists = remote_repo.is_some();
-    let remote_has_data = remote_repo
-        .as_ref()
-        .map(|repo| !repo.empty)
-        .unwrap_or(false);
-
-    info!(
-        "检查项目仓库: group={}, strategy={:?}, local_has_repo={}, remote_exists={}, remote_has_data={}",
-        group.as_ref(),
-        setting.gitea.repo_startup_strategy,
-        local_has_repo,
-        remote_exists,
-        remote_has_data
-    );
-
-    match (local_has_repo, remote_has_data) {
-        (false, true) => {
-            let repo = remote_repo.expect("remote_has_data implies remote repo exists");
-            clone_remote_over_local(gitea_client, &repo.clone_url, project_path, group.as_ref())
-                .await
-        }
-        (false, false) => {
-            if !remote_exists {
-                init_default_configs_for_group(system, group)?;
-            }
-            init_single_repo(setting, gitea_client, system, group, project_path).await
-        }
-        (true, false) => {
-            if !remote_exists {
-                init_default_configs_for_group(system, group)?;
-            }
-            prepare_single_repo(setting, gitea_client, system, group, project_path, false).await?;
-            force_push_local_repo(gitea_client, project_path, group.as_ref())
-        }
-        (true, true) => match setting.gitea.repo_startup_strategy {
-            RepoStartupStrategy::Gitea => {
-                let repo = remote_repo.expect("remote_has_data implies remote repo exists");
-                clone_remote_over_local(gitea_client, &repo.clone_url, project_path, group.as_ref())
-                    .await
-            }
-            RepoStartupStrategy::Local => {
-                prepare_single_repo(setting, gitea_client, system, group, project_path, false)
-                    .await?;
-                force_push_local_repo(gitea_client, project_path, group.as_ref())
-            }
-        },
-    }
-}
-
-/// 按 system/group 补齐仓库缺失的默认目录或默认内容。
-fn init_default_configs_for_group(system: SystemKind, group: ReleaseGroup) -> Result<(), AppError> {
-    let layout = layout_for_system(system);
-    match (system, group) {
-        (_, ReleaseGroup::Models) => crate::utils::init_default_configs_to_models_for_system(
-            system,
-            layout.models_root.to_string_lossy().as_ref(),
-        )
-        .map_err(|e| AppError::internal(format!("初始化 models 默认配置失败: {}", e))),
-        (_, ReleaseGroup::Infra) => crate::utils::init_default_configs_to_infra_for_system(
-            system,
-            layout.infra_root.to_string_lossy().as_ref(),
-        )
-        .map_err(|e| AppError::internal(format!("初始化 infra 默认配置失败: {}", e))),
-    }
-}
-
-/// 在本地缺仓库而远端已有数据时，用远端覆盖本地。
-async fn clone_remote_over_local(
-    gitea_client: &GiteaClient,
-    clone_url: &str,
-    project_path: &Path,
-    repo_label: &str,
-) -> Result<(), AppError> {
-    if project_path.exists() {
-        std::fs::remove_dir_all(project_path).map_err(|e| {
-            AppError::internal(format!(
-                "清理本地项目目录失败: path={}, error={}",
-                project_path.display(),
-                e
-            ))
-        })?;
-    }
-    if let Some(parent) = project_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            AppError::internal(format!(
-                "创建项目父目录失败: path={}, error={}",
-                parent.display(),
-                e
-            ))
-        })?;
-    }
-
-    gitea_client
-        .clone_existing(clone_url, project_path)
-        .await
-        .map_err(|e| {
-            AppError::internal(format!(
-                "从 Gitea clone 项目仓库失败: group={}, error={}",
-                repo_label, e
-            ))
-        })?;
-    info!(
-        "已从 Gitea 恢复项目仓库: group={}, path={}",
-        repo_label,
-        project_path.display()
-    );
-    Ok(())
-}
-
-/// 用本地仓库内容强制覆盖远端。
-fn force_push_local_repo(
-    gitea_client: &GiteaClient,
-    project_path: &Path,
-    repo_label: &str,
-) -> Result<(), AppError> {
-    let local_repo = gitea_client.open(project_path).map_err(|e| {
-        AppError::internal(format!(
-            "打开本地仓库失败: group={}, error={}",
-            repo_label, e
-        ))
-    })?;
-    local_repo.force_push().map_err(|e| {
-        AppError::internal(format!(
-            "本地仓库强制覆盖 Gitea 失败: group={}, error={}",
-            repo_label, e
-        ))
-    })?;
-    info!("已用本地仓库强制覆盖 Gitea: group={}", repo_label);
-    Ok(())
-}
-
-/// 初始化单个仓库并在首次准备时推送主分支。
-async fn init_single_repo(
-    setting: &Setting,
-    gitea_client: &GiteaClient,
-    system: SystemKind,
-    group: ReleaseGroup,
-    project_path: &Path,
-) -> Result<(), AppError> {
-    prepare_single_repo(setting, gitea_client, system, group, project_path, true).await
-}
-
-/// 准备单个仓库的 git 元信息、远端和基线 tag。
-async fn prepare_single_repo(
-    setting: &Setting,
-    gitea_client: &GiteaClient,
-    system: SystemKind,
-    group: ReleaseGroup,
-    project_path: &Path,
-    push_main: bool,
-) -> Result<(), AppError> {
-    let repo_name = repo_name(system, super::area_from_group(group));
-    prepare_named_repo(setting, gitea_client, repo_name, project_path, push_main).await
-}
-
-/// 按仓库名准备本地 git 元信息、远端和基线 tag。
-async fn prepare_named_repo(
-    setting: &Setting,
-    gitea_client: &GiteaClient,
-    repo_name: &str,
-    project_path: &Path,
-    push_main: bool,
-) -> Result<(), AppError> {
-    info!(
-        "初始化 Gitea 仓库: repo_name={}, path={}",
-        repo_name,
-        project_path.display()
-    );
-
-    match gitea_client.create_repo(repo_name).await {
-        Ok(_) => info!("远程仓库创建成功: repo_name={}", repo_name),
-        Err(e) => {
-            let error_msg = e.to_string();
-            if error_msg.contains("409") || error_msg.contains("already exists") {
-                info!("远程仓库已存在，跳过创建: repo_name={}", repo_name);
-            } else {
-                return Err(AppError::internal(format!(
-                    "创建远程仓库失败: repo_name={}, error={}",
-                    repo_name, e
-                )));
-            }
-        }
+    let published_sha = if let Some(release) =
+        find_latest_successful_release_by_group(spec.system, spec.area.as_ref()).await?
+    {
+        find_release_git_targets(release.id)
+            .await?
+            .into_iter()
+            .find(|target| target.repo == release_target_alias(spec.system, spec.area))
+            .and_then(|target| target.final_main_sha)
+    } else {
+        None
     };
 
-    let clone_url = format!(
-        "{}/{}/{}.git",
-        setting.gitea.base_url.trim_end_matches('/'),
-        setting.gitea.username,
-        repo_name
-    );
-    let auth_url = build_auth_url(&clone_url, &setting.gitea.username, &setting.gitea.password);
-
-    std::fs::create_dir_all(project_path)
-        .map_err(|e| AppError::internal(format!("创建项目目录失败: {}", e)))?;
-
-    if !project_path.join(".git").exists() {
-        run_git(&["init", "-b", "main"], project_path, "git init")?;
+    let repo = client.open(&spec.path).map_err(AppError::git)?;
+    let raw = repo.raw_repo().raw_repo();
+    let old_url = raw
+        .find_remote("origin")
+        .ok()
+        .and_then(|remote| remote.url().map(str::to_string));
+    let switched_remote = old_url.as_deref() != Some(spec.url.as_str());
+    let dirty = !repo
+        .status()
+        .map_err(AppError::git)?
+        .iter()
+        .all(|status| status.status.bits() == 0);
+    if switched_remote && dirty {
+        return Err(AppError::git(format!(
+            "切换 Git 远端前本地仓库必须干净: system={}, area={}",
+            spec.system.as_ref(),
+            spec.area.as_ref()
+        )));
     }
 
-    match run_git(
-        &["remote", "add", "origin", &auth_url],
-        project_path,
-        "git remote add",
-    ) {
-        Ok(_) => {}
-        Err(e) if e.to_string().contains("already exists") => {}
-        Err(e) => return Err(e),
+    if switched_remote {
+        repo.raw_repo()
+            .clear_history_for_remote_switch()
+            .map_err(|error| {
+                AppError::git(format!(
+                    "清理旧远端 Git 历史引用失败: system={}, area={}, error={error}",
+                    spec.system.as_ref(),
+                    spec.area.as_ref()
+                ))
+            })?;
     }
 
-    run_git(&["add", "."], project_path, "git add")?;
-
-    let status_output = std::process::Command::new("git")
-        .args(["status", "--porcelain"])
-        .current_dir(project_path)
-        .output()
-        .map_err(|e| AppError::internal(format!("检查 git 状态失败: {}", e)))?;
-
-    let has_changes = !status_output.stdout.is_empty();
-    let has_head = repo_has_head(project_path)?;
-
-    if has_changes {
-        run_git(&["commit", "-m", "初始化配置"], project_path, "git commit")?;
-    } else if !has_head {
-        // 目录里没有可提交文件时，仍创建空提交，确保后续基线 tag 有稳定的 HEAD。
-        run_git(
-            &["commit", "--allow-empty", "-m", "初始化空仓库"],
-            project_path,
-            "git commit --allow-empty",
-        )?;
+    match raw.find_remote("origin") {
+        Ok(_) => raw
+            .remote_set_url("origin", &spec.url)
+            .map_err(AppError::git)?,
+        Err(_) => {
+            raw.remote("origin", &spec.url).map_err(AppError::git)?;
+        }
     }
+    repo.raw_repo()
+        .fetch_all()
+        .map_err(|error| remote_repository_access_error(spec, "拉取", error))?;
 
-    if !repo_has_head(project_path)? {
-        run_git(
-            &["commit", "--allow-empty", "-m", "初始化空仓库"],
-            project_path,
-            "git commit --allow-empty",
-        )?;
-    }
-
-    if push_main {
-        run_git(&["push", &auth_url, "main"], project_path, "git push")?;
-    }
-
-    ensure_tag_exists(project_path, REPO_BASELINE_TAG)?;
-    if push_main {
-        push_tag_if_needed(project_path, &auth_url, REPO_BASELINE_TAG)?;
-    }
-
-    Ok(())
-}
-
-/// 判断当前仓库是否已经存在至少一个提交。
-fn repo_has_head(project_path: &Path) -> Result<bool, AppError> {
-    let output = std::process::Command::new("git")
-        .args(["rev-parse", "--verify", "HEAD"])
-        .current_dir(project_path)
-        .output()
-        .map_err(|e| AppError::internal(format!("检查 HEAD 失败: {}", e)))?;
-
-    Ok(output.status.success())
-}
-
-/// 构造带认证信息的远端地址。
-fn build_auth_url(url: &str, username: &str, password: &str) -> String {
-    if let Some(rest) = url.strip_prefix("http://") {
-        format!("http://{}:{}@{}", username, password, rest)
-    } else if let Some(rest) = url.strip_prefix("https://") {
-        format!("https://{}:{}@{}", username, password, rest)
+    if switched_remote {
+        repo.raw_repo().reset_main_to_origin().map_err(|error| {
+            AppError::git(format!(
+                "首次切换远端并检出 main 失败: system={}, area={}, error={error}",
+                spec.system.as_ref(),
+                spec.area.as_ref()
+            ))
+        })?;
+        info!(
+            "项目仓库已切换到新远端 main: system={}, area={}",
+            spec.system.as_ref(),
+            spec.area.as_ref()
+        );
     } else {
-        url.to_string()
+        repo.raw_repo()
+            .fast_forward_main_from_origin()
+            .map_err(|error| {
+                AppError::git(format!(
+                    "同步远端 main 失败: system={}, area={}, error={error}",
+                    spec.system.as_ref(),
+                    spec.area.as_ref()
+                ))
+            })?;
     }
-}
-
-/// 运行简单 git 命令并统一包装错误。
-fn run_git(args: &[&str], dir: &Path, label: &str) -> Result<(), AppError> {
-    use std::process::Command;
-
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .map_err(|e| AppError::internal(format!("执行 {} 失败: {}", label, e)))?;
-
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(AppError::internal(format!(
-            "{} 失败: {}",
-            label,
-            String::from_utf8_lossy(&output.stderr).trim()
-        )))
+    // 修复旧逻辑首次克隆时建立的空工作树；只处理带有该专用提交信息的基线。
+    if let (Ok(baseline), Ok(deployed)) = (
+        raw.revparse_single(LOCAL_BASELINE_REF)
+            .and_then(|item| item.peel_to_commit()),
+        raw.find_reference(&format!("refs/heads/{DEPLOYED_BRANCH}"))
+            .and_then(|item| item.peel_to_commit()),
+    ) && baseline.id() == deployed.id()
+        && baseline.message() == Some("Station empty deployed baseline")
+    {
+        repo.raw_repo()
+            .initialize_deployed_from_main()
+            .map_err(AppError::git)?;
     }
-}
-
-/// 确保本地仓库包含指定 tag。
-fn ensure_tag_exists(project_path: &Path, version: &str) -> Result<(), AppError> {
-    let output = std::process::Command::new("git")
-        .args(["tag", "--list", version])
-        .current_dir(project_path)
-        .output()
-        .map_err(|e| AppError::internal(format!("检查标签失败: {}", e)))?;
-
-    if String::from_utf8_lossy(&output.stdout).trim().is_empty() {
-        run_git(&["tag", version], project_path, "git tag")?;
+    if raw
+        .find_reference(&format!("refs/heads/{DEPLOYED_BRANCH}"))
+        .is_err()
+    {
+        let restore_sha = published_sha.or_else(|| {
+            raw.revparse_single(LOCAL_BASELINE_REF)
+                .ok()
+                .map(|object| object.id().to_string())
+        });
+        if let Some(sha) = restore_sha {
+            if repo
+                .status()
+                .map_err(AppError::git)?
+                .iter()
+                .any(|entry| entry.status.bits() != 0)
+            {
+                return Err(AppError::git(
+                    "本地工作区存在未提交改动，无法迁移到已部署分支",
+                ));
+            }
+            repo.raw_repo()
+                .checkout_deployed_commit(&sha)
+                .map_err(AppError::git)?;
+        }
     }
-
     Ok(())
 }
 
-/// 仅在远端缺少 tag 时推送。
-fn push_tag_if_needed(project_path: &Path, auth_url: &str, version: &str) -> Result<(), AppError> {
-    let output = std::process::Command::new("git")
-        .args(["ls-remote", "--tags", auth_url, version])
-        .current_dir(project_path)
-        .output()
-        .map_err(|e| AppError::internal(format!("检查远程标签失败: {}", e)))?;
+pub(crate) async fn activate_release_branch(
+    client: &GitClient,
+    system: SystemKind,
+    version: &str,
+) -> Result<(), AppError> {
+    let specs = configured_repositories(&Setting::load())
+        .into_iter()
+        .filter(|spec| spec.system == system)
+        .collect::<Vec<_>>();
+    let saved_candidates = latest_saved_candidate_shas(system, &specs).await?;
+    activate_release_branch_from_candidates(client, system, version, &saved_candidates)
+}
 
-    if String::from_utf8_lossy(&output.stdout).trim().is_empty() {
-        run_git(&["push", auth_url, version], project_path, "git push tag")?;
+/// 创建新草稿时优先延续最近发布记录中保存的候选提交。
+fn activate_release_branch_from_candidates(
+    client: &GitClient,
+    system: SystemKind,
+    version: &str,
+    saved_candidates: &HashMap<String, String>,
+) -> Result<(), AppError> {
+    let setting = Setting::load();
+    let specs = configured_repositories(&setting)
+        .into_iter()
+        .filter(|spec| spec.system == system)
+        .collect::<Vec<_>>();
+    for spec in specs {
+        let repo = client.open(&spec.path).map_err(AppError::git)?;
+        let is_dirty = repo
+            .status()
+            .map_err(AppError::git)?
+            .iter()
+            .any(|status| status.status.bits() != 0);
+        if is_dirty {
+            preserve_dirty_worktree_on_release_branch(&repo, version)?;
+            continue;
+        }
+        let raw = repo.raw_repo().raw_repo();
+        if raw
+            .find_reference(&format!("refs/heads/{version}"))
+            .is_err()
+        {
+            let saved_candidate = saved_candidates
+                .get(release_target_alias(spec.system, spec.area))
+                .and_then(|sha| raw.revparse_single(sha).ok())
+                .and_then(|object| object.peel_to_commit().ok());
+            let branch_base = match saved_candidate {
+                Some(candidate) => candidate,
+                None => raw
+                    .find_reference(&format!("refs/heads/{DEPLOYED_BRANCH}"))
+                    .or_else(|_| raw.find_reference("refs/heads/main"))
+                    .and_then(|reference| reference.peel_to_commit())
+                    .map_err(AppError::git)?,
+            };
+            raw.branch(version, &branch_base, false)
+                .map_err(AppError::git)?;
+        }
+        repo.raw_repo()
+            .checkout_branch(version)
+            .map_err(AppError::git)?;
     }
-
     Ok(())
+}
+
+/// 按仓库查找最近一条已保存的候选 SHA，保留失败发布中的本地配置。
+async fn latest_saved_candidate_shas(
+    system: SystemKind,
+    specs: &[RepoSpec],
+) -> Result<HashMap<String, String>, AppError> {
+    let (releases, _) = find_all_releases(Some(system), 1, 1000, None, None, None, None).await?;
+    let mut candidates = HashMap::new();
+    for release in releases {
+        let targets = find_release_git_targets(release.id).await?;
+        for spec in specs {
+            let alias = release_target_alias(system, spec.area);
+            if candidates.contains_key(alias) {
+                continue;
+            }
+            if let Some(candidate) = targets
+                .iter()
+                .find(|target| {
+                    target.repo == alias
+                        && target.phase != "BASELINE"
+                        && target.version == release.version
+                })
+                .and_then(|target| target.branch_sha.clone())
+            {
+                candidates.insert(alias.to_string(), candidate);
+            }
+        }
+        if candidates.len() == specs.len() {
+            break;
+        }
+    }
+    Ok(candidates)
+}
+
+async fn has_unreleased_changes(
+    client: &GitClient,
+    system: SystemKind,
+    specs: &[RepoSpec],
+) -> Result<bool, AppError> {
+    let (releases, _) = find_all_releases(Some(system), 1, 1000, None, None, None, None).await?;
+    for group in [ReleaseGroup::Models, ReleaseGroup::Infra] {
+        let latest = find_latest_successful_release_by_group(system, group.as_ref()).await?;
+        let area = match group {
+            ReleaseGroup::Models => ProjectArea::Models,
+            ReleaseGroup::Infra => ProjectArea::Infra,
+        };
+        let Some(spec) = specs.iter().find(|spec| {
+            spec.area == area || (system.is_wfusion() && spec.area == ProjectArea::Models)
+        }) else {
+            continue;
+        };
+        let alias = release_target_alias(system, area);
+        let published_sha = if let Some(latest) = &latest {
+            find_release_git_targets(latest.id)
+                .await?
+                .into_iter()
+                .find(|target| target.repo == alias)
+                .and_then(|target| target.final_main_sha)
+        } else {
+            None
+        };
+        let main_sha = {
+            let repo = client.open(&spec.path).map_err(AppError::git)?;
+            repo.raw_repo()
+                .raw_repo()
+                .find_reference("refs/heads/main")
+                .and_then(|reference| reference.peel_to_commit())
+                .map_err(AppError::git)?
+                .id()
+                .to_string()
+        };
+        // 只使用 Station 记录的提交 SHA；远端人工 tag 不参与草稿判定。
+        let mut already_recorded = false;
+        for release in releases.iter().filter(|release| {
+            release.release_group != crate::constants::release::GROUP_DRAFT
+                && (release.release_group == group.as_ref()
+                    || release.release_group == crate::constants::release::GROUP_ALL)
+        }) {
+            let recorded = find_release_git_targets(release.id)
+                .await?
+                .into_iter()
+                .find(|target| target.repo == alias)
+                .and_then(|target| target.final_main_sha);
+            if recorded.as_deref() == Some(main_sha.as_str()) {
+                already_recorded = true;
+                break;
+            }
+        }
+        if already_recorded {
+            continue;
+        }
+        let repo = client.open(&spec.path).map_err(AppError::git)?;
+        let baseline_sha = published_sha.or_else(|| {
+            repo.raw_repo()
+                .raw_repo()
+                .revparse_single(LOCAL_BASELINE_REF)
+                .ok()
+                .map(|object| object.id().to_string())
+        });
+        let diff = repo
+            .raw_repo()
+            .diff_commit_trees(baseline_sha.as_deref(), &main_sha)
+            .map_err(AppError::git)?;
+        if diff.stats.files_changed > 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

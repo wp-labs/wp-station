@@ -9,15 +9,12 @@ pub mod diff;
 mod draft;
 mod read;
 mod restore;
-pub mod restore_runner;
 pub mod runner;
 pub mod stage;
 mod write;
 
-use crate::constants::release::{GROUP_ALL, GROUP_DRAFT, GROUP_INFRA, GROUP_MODELS, group_title};
-use crate::db::{
-    Release, ReleaseGroup, ReleaseStatus, ReleaseTarget, ReleaseTargetStatus, RuleType,
-};
+use crate::constants::release::{GROUP_ALL, GROUP_DRAFT, GROUP_INFRA, GROUP_MODELS};
+use crate::db::{Release, ReleaseGroup, ReleaseStatus, ReleaseTarget, RuleType};
 use crate::error::AppError;
 use crate::server::sandbox::{SandboxRun, TaskStatus};
 use crate::utils::SystemKind;
@@ -26,11 +23,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub use self::diff::get_release_diff_logic;
+pub(crate) use self::draft::refresh_draft_release_logic_locked;
 pub use self::draft::{create_release_logic, refresh_draft_release_logic};
 pub use self::read::{get_release_detail_logic, list_releases_logic};
-pub use self::restore::{
-    create_restore_job_logic, get_restore_job_logic, restore_attempts_for_release,
-};
 pub use self::stage::{
     default_target_stage_trace, parse_stage_trace, rollback_target_stage_trace,
     serialize_stage_summary, serialize_stage_trace, stage_summary_for_release,
@@ -268,52 +263,10 @@ pub struct RestoreJobDetailResponse {
     pub targets: Vec<RestoreTargetDto>,
 }
 
-impl RestoreJobDetailResponse {
-    fn from_models(
-        job: crate::db::ReleaseRestoreJob,
-        targets: Vec<crate::db::ReleaseTarget>,
-        release_group: String,
-    ) -> Self {
-        Self {
-            id: job.id,
-            system: job.system,
-            source_release_id: job.source_release_id,
-            target_release_id: job.target_release_id,
-            source_version: job.source_version.clone(),
-            target_version: job.source_version,
-            release_group,
-            status: job.status,
-            phase: job.phase,
-            models_promoted: job.models_promoted,
-            infra_promoted: job.infra_promoted,
-            error_code: job.error_code,
-            error_message: job.error_message,
-            created_at: crate::utils::format_beijing_time(job.created_at),
-            completed_at: job.completed_at.map(crate::utils::format_beijing_time),
-            targets: targets
-                .into_iter()
-                .map(|target| RestoreTargetDto {
-                    id: target.id,
-                    device_id: target.device_id,
-                    release_group: target.release_group,
-                    operation: target.operation,
-                    attempt_no: target.attempt_no,
-                    status: target.status,
-                    previous_group_version: target.previous_group_version,
-                    target_config_version: target.target_config_version,
-                    error_message: target.error_message,
-                    request_summary: target.request_summary,
-                    response_status: target.response_status,
-                    response_summary: target.response_summary,
-                })
-                .collect(),
-        }
-    }
-}
-
 /// 发布差异响应。
 #[derive(Serialize)]
 pub struct ReleaseDiffResponse {
+    pub conflicts: Vec<String>,
     pub groups: Vec<ReleaseDiffGroupSummary>,
     pub files: Vec<ReleaseDiffFileInfo>,
     pub stats: DiffStats,
@@ -389,10 +342,6 @@ pub(super) fn release_system(release: &Release) -> Result<SystemKind, AppError> 
         .map_err(|_| AppError::validation(format!("无效的发布系统类型: {}", release.system)))
 }
 
-pub(super) fn release_group_title(release_group: &str) -> String {
-    group_title(release_group).to_string()
-}
-
 pub(super) fn aggregated_release_group(parts: &[ReleaseGroup]) -> String {
     let has_models = parts.contains(&ReleaseGroup::Models);
     let has_infra = parts.contains(&ReleaseGroup::Infra);
@@ -442,25 +391,6 @@ pub(super) fn latest_target_per_device_group(targets: Vec<ReleaseTarget>) -> Vec
     let mut values = latest.into_values().collect::<Vec<_>>();
     values.sort_by_key(|target| target.id);
     values
-}
-
-pub(super) fn target_group_publish_succeeded(
-    targets: &[ReleaseTarget],
-    release_group: ReleaseGroup,
-) -> bool {
-    let group_name = release_group.as_ref();
-    let group_targets = targets
-        .iter()
-        .filter(|target| target.release_group == group_name)
-        .collect::<Vec<_>>();
-
-    !group_targets.is_empty()
-        && group_targets.iter().all(|target| {
-            matches!(
-                target.status.parse::<ReleaseTargetStatus>(),
-                Ok(ReleaseTargetStatus::SUCCESS | ReleaseTargetStatus::ROLLED_BACK)
-            )
-        })
 }
 
 pub(super) fn can_publish_release(release: &Release, release_status: &ReleaseStatus) -> bool {

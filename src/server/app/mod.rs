@@ -86,7 +86,6 @@ pub async fn start() -> std::io::Result<()> {
             .wrap(
                 Logger::new("%r %s %Dms")
                     .exclude("/")
-                    .exclude("/login")
                     .exclude("/devices")
                     .exclude("/features")
                     .exclude("/rule-manage")

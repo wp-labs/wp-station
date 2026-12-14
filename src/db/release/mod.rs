@@ -110,6 +110,11 @@ pub async fn find_all_releases(
     if !restore_target_ids.is_empty() {
         condition = condition.add(Column::Id.is_not_in(restore_target_ids));
     }
+    condition = condition.add(
+        Condition::any()
+            .add(Column::Pipeline.is_null())
+            .add(Column::Pipeline.ne("__station_baseline__")),
+    );
 
     if let Some(pipeline) = pipeline
         && !pipeline.is_empty()

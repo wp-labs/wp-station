@@ -41,7 +41,7 @@ pub(super) fn validate_import_system(
 
     let (other_name, other_evidence, target_name) = match target {
         SystemKind::Wparse => ("WFusion", &wfusion, "WParse"),
-        SystemKind::Wfusion => ("WParse", &wparse, "WFusion"),
+        SystemKind::WfusionSec | SystemKind::WfusionMetrics => ("WParse", &wparse, "WFusion"),
     };
     if let Some(path) = other_evidence.first() {
         return Err(AppError::validation(format!(

@@ -1,14 +1,13 @@
 use rand::RngExt;
+use sea_orm::ConnectionTrait;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::OnceLock;
 use tokio::sync::OnceCell;
 use wp_station::db::get_pool;
 use wp_station::server::RepoLayout;
-use wp_station::utils::{
-    SystemKind, init_default_configs_to_infra_for_system,
-    init_default_configs_to_models_for_system, layout_for_system,
-};
+use wp_station::utils::{SystemKind, layout_for_system};
 use wp_station::{Setting, init_pool};
 
 static SETTINGS: OnceCell<Setting> = OnceCell::const_new();
@@ -22,6 +21,31 @@ fn init_test_environment() {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).expect("failed to create test workspace root");
         std::fs::File::create(&sqlite_db).expect("failed to create test sqlite database file");
+        let remotes = base.join("remotes");
+        fs::create_dir_all(&remotes).expect("create test remote directory");
+        for name in [
+            "wparse-models",
+            "wparse-infra",
+            "wfusion-sec",
+            "wfusion-ops",
+        ] {
+            let remote = remotes.join(format!("{name}.git"));
+            let seed = base.join("seed").join(name);
+            fs::create_dir_all(&seed).expect("create seed repository directory");
+            run_git(&remotes, &["init", "--bare", remote.to_str().unwrap()]);
+            run_git(&remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+            run_git(&seed, &["init", "-b", "main"]);
+            run_git(&seed, &["config", "user.name", "Station Test"]);
+            run_git(&seed, &["config", "user.email", "station@test.local"]);
+            fs::write(seed.join("README.md"), "Test repository\n").expect("write seed file");
+            run_git(&seed, &["add", "."]);
+            run_git(&seed, &["commit", "-m", "test baseline"]);
+            run_git(
+                &seed,
+                &["remote", "add", "origin", remote.to_str().unwrap()],
+            );
+            run_git(&seed, &["push", "origin", "main"]);
+        }
         unsafe {
             std::env::set_var(
                 "WP_STATION__DATABASE__URL",
@@ -33,6 +57,14 @@ fn init_test_environment() {
             std::env::set_var("WARP_STATION_SKIP_RULE_CHECK", "1");
             std::env::set_var("WARP_STATION_SKIP_SANDBOX", "1");
             std::env::set_var("WP_STATION_TEST_WORKSPACE_ROOT", &base);
+            for (key, name) in [
+                ("WP_STATION__GIT__WPARSE_MODELS_URL", "wparse-models"),
+                ("WP_STATION__GIT__WPARSE_INFRA_URL", "wparse-infra"),
+                ("WP_STATION__GIT__WFUSION_SEC_URL", "wfusion-sec"),
+                ("WP_STATION__GIT__WFUSION_METRICS_URL", "wfusion-ops"),
+            ] {
+                std::env::set_var(key, remotes.join(format!("{name}.git")));
+            }
             std::env::remove_var("WP_STATION_DEVICE_TOKEN_KEY");
         }
         assert_eq!(
@@ -42,6 +74,19 @@ fn init_test_environment() {
         );
         base
     });
+}
+
+fn run_git(dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 pub async fn setup_db() {
@@ -69,6 +114,12 @@ pub async fn setup_db() {
                 .expect("failed to run migrations");
         })
         .await;
+
+    get_pool()
+        .inner()
+        .execute_unprepared("DELETE FROM workspace_git_locks")
+        .await
+        .expect("clear test workspace locks");
 
     cleanup_test_artifacts().await;
 }
@@ -100,23 +151,7 @@ pub fn test_project_layout() -> RepoLayout {
         models_root: test_models_root(),
         infra_root: test_infra_root(),
         connectors_root: test_connectors_root(),
-    }
-}
-
-pub fn init_default_configs_to_test_layout() {
-    let wparse_layout = layout_for_system(SystemKind::Wparse);
-    let wfusion_layout = layout_for_system(SystemKind::Wfusion);
-    for layout in [wparse_layout, wfusion_layout] {
-        init_default_configs_to_models_for_system(
-            layout.system,
-            layout.models_root.to_str().expect("utf-8 test models root"),
-        )
-        .expect("initialize default configs to test models root");
-        init_default_configs_to_infra_for_system(
-            layout.system,
-            layout.infra_root.to_str().expect("utf-8 test infra root"),
-        )
-        .expect("initialize default configs to test infra root");
+        single_repo: false,
     }
 }
 
@@ -159,12 +194,24 @@ pub fn unique_name(prefix: &str) -> String {
 
 async fn cleanup_test_artifacts() {
     let wparse_layout = layout_for_system(SystemKind::Wparse);
-    let wfusion_layout = layout_for_system(SystemKind::Wfusion);
-    for layout in [&wparse_layout, &wfusion_layout] {
-        let _ = fs::remove_dir_all(&layout.models_root);
-        let _ = fs::remove_dir_all(&layout.infra_root);
-        fs::create_dir_all(&layout.models_root).expect("recreate test models root");
-        fs::create_dir_all(&layout.infra_root).expect("recreate test infra root");
+    let wfusion_layout = layout_for_system(SystemKind::WfusionSec);
+    let wfusion_ops_layout = layout_for_system(SystemKind::WfusionMetrics);
+    for (path, remote_name) in [
+        (&wparse_layout.models_root, "wparse-models"),
+        (&wparse_layout.infra_root, "wparse-infra"),
+        (&wfusion_layout.models_root, "wfusion-sec"),
+        (&wfusion_ops_layout.models_root, "wfusion-ops"),
+    ] {
+        let _ = fs::remove_dir_all(path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create test checkout directory");
+        }
+        let remote = test_base_root()
+            .join("remotes")
+            .join(format!("{remote_name}.git"));
+        run_git(
+            test_base_root().as_path(),
+            &["clone", remote.to_str().unwrap(), path.to_str().unwrap()],
+        );
     }
-    init_default_configs_to_test_layout();
 }

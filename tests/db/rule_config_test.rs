@@ -16,6 +16,7 @@ fn test_wfusion_knowdb_is_optional_and_has_a_fixed_path() {
         models_root: root.path().to_path_buf(),
         infra_root: root.path().to_path_buf(),
         connectors_root: root.path().to_path_buf(),
+        single_repo: false,
     };
     let rule_type = RuleType::WfusionKnowdb;
 

@@ -46,6 +46,9 @@ pub(super) fn configure_api_services(cfg: &mut web::ServiceConfig) {
         .service(api::create_config_file)
         .service(api::delete_config_file)
         // 发布 API
+        .service(api::reconcile_release_workspace_api)
+        .service(api::resolve_release_conflict_api)
+        .service(api::get_git_sync_status)
         .service(api::list_releases)
         .service(api::get_release_detail)
         .service(api::get_release_diff)
@@ -54,8 +57,6 @@ pub(super) fn configure_api_services(cfg: &mut web::ServiceConfig) {
         .service(api::publish_release)
         .service(api::retry_release)
         .service(api::rollback_release)
-        .service(api::restore_release)
-        .service(api::get_release_restore)
         // 沙盒运行 API
         .service(api::create_sandbox_run)
         .service(api::get_sandbox_run)
@@ -82,16 +83,6 @@ pub(super) fn configure_api_services(cfg: &mut web::ServiceConfig) {
         .service(api::assist_get)
         .service(api::assist_cancel)
         .service(api::assist_reply)
-        // 用户管理 API
-        .service(api::list_users)
-        .service(api::create_user)
-        .service(api::update_user)
-        .service(api::update_user_status)
-        .service(api::reset_user_password)
-        .service(api::change_user_password)
-        .service(api::delete_user)
-        // 认证 API
-        .service(api::login)
         // 知识库 API
         .service(api::get_db_list)
         .service(api::get_knowledge_sync_status)

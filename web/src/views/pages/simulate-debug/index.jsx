@@ -581,7 +581,7 @@ function SimulateDebugPage() {
     }
   };
 
-  // 示例接口按名称排序读取 default_configs/wparse，工作区只取第一组输入。
+  // 示例接口按名称排序读取当前 WParse models 仓库，工作区只取第一组输入。
   const handleLoadWorkspaceExample = async () => {
     setLoadingWorkspaceExample(true);
     try {

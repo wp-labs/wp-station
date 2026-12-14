@@ -449,7 +449,7 @@ const isTreeRuleType = (type) =>
   type === RuleType.SCENARIOS;
 
 const getDefaultRuleManageKey = (system) =>
-  system === 'wfusion' ? RuleType.WINDOWS : RuleType.WPL;
+  String(system || '').startsWith('wfusion-') ? RuleType.WINDOWS : RuleType.WPL;
 
 const getTreeRuleLoadErrorKey = (type) => {
   if (type === RuleType.SCHEMA) {
@@ -474,7 +474,7 @@ const getTreeRuleLoadErrorKey = (type) => {
 function RuleManagePage() {
   const { t } = useTranslation();
   const { currentSystem, registerBeforeSystemSwitch } = useSystem();
-  const isWfusionSystem = currentSystem === 'wfusion';
+  const isWfusionSystem = currentSystem.startsWith('wfusion-');
   
   // 定义 Modal 元数据的函数
   const getAddModalMeta = (type) => {
@@ -570,7 +570,6 @@ function RuleManagePage() {
   // 跟踪内容是否已修改
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [originalContent, setOriginalContent] = useState('');
-  const [wfusionKnowdbMissing, setWfusionKnowdbMissing] = useState(false);
   // 跟踪 wpl/oml 列表当前悬停的文件名，用于展示删除按钮
   const [hoveredRepoFile, setHoveredRepoFile] = useState('');
   const [wplSearch, setWplSearch] = useState('');
@@ -796,9 +795,6 @@ function RuleManagePage() {
         const newContent = response.content || '';
         setContent(newContent);
         setOriginalContent(newContent);
-        if (activeKey === RuleType.WFUSION_KNOWDB) {
-          setWfusionKnowdbMissing(!response.lastModified);
-        }
         setHasUnsavedChanges(false);
       }
     } catch (error) {
@@ -1502,9 +1498,6 @@ function RuleManagePage() {
           file: fileInfo.file,
           content: currentContent,
         });
-        if (activeKey === RuleType.WFUSION_KNOWDB) {
-          setWfusionKnowdbMissing(false);
-        }
         if (isWplEditorMode) {
           updateWplOverviewCacheForFile(fileInfo.file, currentContent);
         }
@@ -2343,9 +2336,6 @@ function RuleManagePage() {
                 </button>
               </div>
             </div>
-            {activeKey === RuleType.WFUSION_KNOWDB && wfusionKnowdbMissing && (
-              <div className="repo-optional-note">{t('ruleManage.wfusionKnowdbMissing')}</div>
-            )}
             <div className="repo-view">
               <CodeEditor
                 className="code-area code-area--large repo-doc is-visible"

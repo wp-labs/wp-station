@@ -14,6 +14,14 @@ fn write_source_connector_template(file: &str, content: &str) {
     fs::write(path, content).expect("write source connector template");
 }
 
+fn write_sink_connector_template(file: &str, content: &str) {
+    let path = resolve_project_path(format!("connectors/sink.d/{file}"));
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create sink connector parent");
+    }
+    fs::write(path, content).expect("write sink connector template");
+}
+
 #[actix_web::test]
 async fn test_config_file_crud_via_api() {
     setup_db().await;
@@ -218,6 +226,10 @@ query_timeout_secs = 15
 #[actix_web::test]
 async fn test_render_sink_template_adds_skeleton_and_unique_name() {
     setup_db().await;
+    write_sink_connector_template(
+        "90-elasticsearch.toml",
+        "[[connectors]]\nid = \"elasticsearch_sink\"\ntype = \"elasticsearch\"\n",
+    );
     let app = test::init_service(App::new().service(wp_station::api::render_config_template)).await;
 
     let req = test::TestRequest::post()
@@ -250,4 +262,5 @@ async fn test_render_sink_template_adds_skeleton_and_unique_name() {
     assert!(snippet.contains("[sink_group]"));
     assert!(snippet.contains("name = \"all_elasticsearch_2\""));
     assert!(content.contains("name = \"all_elasticsearch_2\""));
+    remove_project_path("connectors/sink.d/90-elasticsearch.toml");
 }

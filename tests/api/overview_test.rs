@@ -57,6 +57,14 @@ async fn test_integration_runtime_overview_endpoint() {
     setup_db().await;
     let infra_root = test_infra_root();
     write_file(
+        &infra_root.join("connectors/source.d/10-syslog-udp.toml"),
+        "[[connectors]]\nid = \"syslog_udp_src\"\ntype = \"syslog\"\nallow_override = [\"addr\", \"port\", \"protocol\"]\n[connectors.params]\naddr = \"0.0.0.0\"\nport = 514\nprotocol = \"udp\"\n",
+    );
+    write_file(
+        &infra_root.join("connectors/sink.d/02-file-json.toml"),
+        "[[connectors]]\nid = \"file_json_sink\"\ntype = \"file\"\nallow_override = [\"base\", \"file\"]\n[connectors.params]\nbase = \"./data/out_dat\"\nfile = \"default.json\"\n",
+    );
+    write_file(
         &infra_root.join("topology/sources/wpsrc.toml"),
         r#"
 [[sources]]

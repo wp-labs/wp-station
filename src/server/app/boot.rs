@@ -4,15 +4,13 @@
 //! - 日志级别拼装
 //! - 数据库和迁移初始化
 //! - 外部依赖预热
-//! - 默认目录和默认配置补齐
+//! - 项目 Git 仓库检查与后台同步
 //! - 后台任务启动
 
 use crate::db::device::migrate_plaintext_device_tokens;
 use crate::db::{DeviceStatus, find_all_devices, get_pool, init_pool};
-use crate::server::sync::ensure_project_repositories;
-use crate::server::{
-    KnowledgeSyncState, Setting, spawn_release_task_runner, spawn_restore_task_runner,
-};
+use crate::server::sync::{ensure_project_repositories, spawn_git_remote_sync_task};
+use crate::server::{KnowledgeSyncState, Setting, spawn_release_task_runner};
 use crate::utils::{WarpParseService, WfusionService, check_device_health};
 use wp_station_migrations::MigratorTrait;
 
@@ -74,12 +72,13 @@ pub(super) async fn initialize_runtime(setting: &Setting) -> std::io::Result<Kno
 
     preload_admin_api_tls(setting)?;
 
-    spawn_release_task_runner(setting.admin_api.clone());
-    spawn_restore_task_runner();
-
     match ensure_project_repositories().await {
-        Ok(_) => info!("项目 Git 仓库检查完成"),
-        Err(e) => warn!("检查项目 Git 仓库失败，已降级跳过 Gitea 初始化: {}", e),
+        Ok(_) => {
+            info!("项目 Git 仓库检查完成");
+            spawn_release_task_runner(setting.admin_api.clone());
+            spawn_git_remote_sync_task();
+        }
+        Err(e) => warn!("项目 Git 初始化停止，请在发布页面查看错误并手动重试: {}", e),
     }
 
     let sqlite_url = matches!(

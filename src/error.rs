@@ -67,7 +67,7 @@ pub enum AppError {
     #[error("服务器内部错误: {0}")]
     Internal(String),
 
-    // Git/Gitea 相关错误
+    // Git 仓库相关错误
     #[error("Git 操作失败: {0}")]
     Git(String),
 

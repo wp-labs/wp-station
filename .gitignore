@@ -52,4 +52,7 @@ docs/
 *.tls
 /db/
 /mmdb/
+/config/config.local.toml
 __pycache__/
+log/
+git_repos/

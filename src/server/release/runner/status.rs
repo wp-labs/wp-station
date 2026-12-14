@@ -62,18 +62,27 @@ impl ReleaseTaskRunner {
             ReleaseStatus::PARTIAL_FAIL
         };
 
-        let aggregated_group = match (
-            targets
-                .iter()
-                .any(|target| target.release_group == GROUP_MODELS),
-            targets
-                .iter()
-                .any(|target| target.release_group == GROUP_INFRA),
-        ) {
-            (true, true) => GROUP_ALL.to_string(),
-            (true, false) => GROUP_MODELS.to_string(),
-            (false, true) => GROUP_INFRA.to_string(),
-            (false, false) => release.release_group.clone(),
+        let is_wfusion = release
+            .system
+            .parse::<crate::utils::SystemKind>()
+            .is_ok_and(crate::utils::SystemKind::is_wfusion);
+        let aggregated_group = if is_wfusion {
+            // 一个 WFusion 仓库包含全量配置，不能因 target 内部使用 models 键而降级成部分发布。
+            GROUP_ALL.to_string()
+        } else {
+            match (
+                targets
+                    .iter()
+                    .any(|target| target.release_group == GROUP_MODELS),
+                targets
+                    .iter()
+                    .any(|target| target.release_group == GROUP_INFRA),
+            ) {
+                (true, true) => GROUP_ALL.to_string(),
+                (true, false) => GROUP_MODELS.to_string(),
+                (false, true) => GROUP_INFRA.to_string(),
+                (false, false) => release.release_group.clone(),
+            }
         };
 
         let summary =
@@ -104,6 +113,15 @@ impl ReleaseTaskRunner {
             fail,
             running
         );
+
+        if new_status == ReleaseStatus::PASS {
+            let system = release.system.parse::<crate::utils::SystemKind>()?;
+            if let Err(error) =
+                crate::server::sync::promote_local_deployed_worktree(release_id, system).await
+            {
+                warn!("设备发布已成功，本地工作区未更新: release_id={release_id}, error={error}");
+            }
+        }
 
         update_release_group(release_id, &aggregated_group).await?;
         update_release_status(

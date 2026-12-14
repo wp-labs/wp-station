@@ -1,7 +1,5 @@
 //! 配置默认值辅助。
 
-use super::RepoStartupStrategy;
-
 pub(super) fn default_database_host() -> String {
     "localhost".to_string()
 }
@@ -40,10 +38,6 @@ pub(super) fn default_idle_timeout() -> u64 {
 
 pub(super) fn default_ssl_mode() -> String {
     "prefer".to_string()
-}
-
-pub(super) fn default_repo_startup_strategy() -> RepoStartupStrategy {
-    RepoStartupStrategy::Gitea
 }
 
 pub(super) fn default_poll_interval() -> u64 {

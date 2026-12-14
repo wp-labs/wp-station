@@ -122,7 +122,7 @@ async fn test_reject_wparse_models_imported_as_wfusion() {
     write_file(source.join("models/wpl/sample/parse.wpl"), "rule sample {}");
     let archive = build_archive_with_dirs(&source, &["models"]);
 
-    let error = preview_project_archive_logic(SystemKind::Wfusion, "rules.tar.gz", archive)
+    let error = preview_project_archive_logic(SystemKind::WfusionSec, "rules.tar.gz", archive)
         .await
         .err()
         .expect("WParse models must be rejected");
@@ -509,7 +509,7 @@ async fn test_export_project_archive_uses_flat_root_directories() {
 async fn test_export_wfusion_project_archive_uses_flat_root_directories() {
     setup_db().await;
 
-    let archive = export_project_archive_logic(SystemKind::Wfusion)
+    let archive = export_project_archive_logic(SystemKind::WfusionSec)
         .await
         .expect("export wfusion project archive");
     let entries = archive_entry_names(&archive.bytes);
@@ -623,7 +623,7 @@ scenario ssh_brute_force_alert_case<seed=42> {
     );
 
     let preview = preview_project_archive_logic(
-        SystemKind::Wfusion,
+        SystemKind::WfusionSec,
         "wfusion-models.tar.gz",
         build_archive_with_dirs(&source_dir, &["models"]),
     )

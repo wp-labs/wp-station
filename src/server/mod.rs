@@ -18,7 +18,6 @@ pub mod rules;
 pub mod sandbox;
 pub mod setting;
 pub mod sync;
-pub mod user;
 
 pub use app::start;
 pub use assist_task::{
@@ -62,12 +61,11 @@ pub use project::{
     confirm_project_archive_import_logic, export_project_archive_logic,
     import_project_from_files_logic, preview_project_archive_logic,
 };
-pub use release::restore_runner::spawn_restore_task_runner;
+pub(crate) use release::refresh_draft_release_logic_locked;
 pub use release::runner::spawn_release_task_runner;
 pub use release::{
-    CreateReleaseRequest, ReleaseActionRequest, ReleaseListQuery, ReleaseRestoreRequest,
-    ReleaseTargetActionRequest, create_release_logic, create_restore_job_logic,
-    get_release_detail_logic, get_release_diff_logic, get_restore_job_logic, list_releases_logic,
+    CreateReleaseRequest, ReleaseActionRequest, ReleaseListQuery, ReleaseTargetActionRequest,
+    create_release_logic, get_release_detail_logic, get_release_diff_logic, list_releases_logic,
     publish_release_logic, refresh_draft_release_logic, retry_release_logic,
     rollback_release_logic, validate_release_logic,
 };
@@ -86,13 +84,12 @@ pub use sandbox::{
     get_stage_logs_logic, list_sandbox_history_logic, stop_sandbox_run_logic,
 };
 pub use setting::{
-    AssistConf, DatabaseConf, DatabaseKind, FeaturesConf, LogConf, RepoLayout, RepoStartupStrategy,
-    Setting, WebConf,
+    AssistConf, DatabaseConf, DatabaseKind, FeaturesConf, GitConf, LogConf, RepoLayout, Setting,
+    WebConf,
 };
-pub use sync::push_and_tag_release;
-pub use user::{
-    ChangePasswordRequest, CreateUserRequest, LoginRequest, LoginResponse, ResetPasswordRequest,
-    ResetPasswordResponse, UpdateUserRequest, UpdateUserStatusRequest, UserCreated, UserListQuery,
-    change_password_logic, create_user_logic, delete_user_logic, list_users_logic, login_logic,
-    reset_password_logic, update_user_logic, update_user_status_logic,
+pub(crate) use sync::get_next_version_for_system_locked;
+pub use sync::{
+    WorkspaceGitSyncStatus, get_next_version_for_system, get_workspace_git_sync_status,
+    push_and_tag_release, push_and_tag_release_groups, reconcile_release_workspace,
+    resolve_release_conflict, spawn_git_remote_sync_task,
 };

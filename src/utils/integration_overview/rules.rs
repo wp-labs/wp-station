@@ -22,7 +22,9 @@ pub fn load_integration_rule_overview_from_layout(
 ) -> Result<IntegrationRuleOverview, AppError> {
     match system {
         SystemKind::Wparse => load_wparse_rule_overview_from_layout(layout),
-        SystemKind::Wfusion => load_wfusion_rule_overview_from_layout(layout),
+        SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
+            load_wfusion_rule_overview_from_layout(system, layout)
+        }
     }
 }
 
@@ -86,6 +88,7 @@ fn load_wparse_rule_overview_from_layout(
 
 /// 扫描项目中的 WFusion 窗口结构与关联分析规则文件。
 fn load_wfusion_rule_overview_from_layout(
+    system: SystemKind,
     layout: &RepoLayout,
 ) -> Result<IntegrationRuleOverview, AppError> {
     let models_root = layout.models_root.join(DIR_MODELS);
@@ -95,7 +98,7 @@ fn load_wfusion_rule_overview_from_layout(
     let association_rule_count = association_rules.len();
 
     Ok(IntegrationRuleOverview {
-        system: SystemKind::Wfusion,
+        system,
         items: Vec::new(),
         window_structures,
         association_rules,
