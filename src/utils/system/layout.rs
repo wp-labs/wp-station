@@ -137,7 +137,7 @@ pub fn repo_name(system: SystemKind, area: ProjectArea) -> &'static str {
         (SystemKind::Wparse, ProjectArea::Models) => "wparse-models",
         (SystemKind::Wparse, ProjectArea::Infra) => "wparse-infra",
         (SystemKind::WfusionSec, _) => "wfusion-sec",
-        (SystemKind::WfusionMetrics, _) => "wfusion-metrics",
+        (SystemKind::WfusionMetrics, _) => "wfusion-ops",
     }
 }
 

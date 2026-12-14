@@ -78,6 +78,12 @@ pub async fn ensure_project_repositories() -> Result<(), AppError> {
         .path
         .parent()
         .ok_or_else(|| AppError::git("本地仓库目录无效"))?;
+    let legacy_ops_path = repo_root.join("wfusion-metrics");
+    let ops_path = repo_root.join("wfusion-ops");
+    if legacy_ops_path.exists() && !ops_path.exists() {
+        std::fs::rename(&legacy_ops_path, &ops_path).map_err(AppError::internal)?;
+        tracing::info!("已迁移本地 WFusion Ops 仓库目录: wfusion-metrics -> wfusion-ops");
+    }
     // 崩溃或手动创建的空 git_repos 目录仍应执行首次初始化。
     let first_initialization =
         !repo_root.exists() || specs.iter().all(|spec| !has_git_metadata(&spec.path));
@@ -309,7 +315,31 @@ async fn persist_draft_sources(
     release_id: i32,
     version: &str,
 ) -> Result<(), AppError> {
+    let existing_targets = find_release_git_targets(release_id).await?;
     for spec in specs {
+        let alias = release_target_alias(spec.system, spec.area);
+        if let Some(completed) = existing_targets
+            .iter()
+            .find(|target| target.repo == alias && target.phase == "TAG_PUSHED")
+        {
+            let repo = client.open(&spec.path).map_err(AppError::git)?;
+            if repo
+                .raw_repo()
+                .sync_remote_tag(version)
+                .map_err(AppError::git)?
+            {
+                let tag_commit = repo
+                    .raw_repo()
+                    .raw_repo()
+                    .revparse_single(&format!("refs/tags/{version}^{{commit}}"))
+                    .map_err(AppError::git)?
+                    .id()
+                    .to_string();
+                if completed.tag_sha.as_deref() == Some(tag_commit.as_str()) {
+                    continue;
+                }
+            }
+        }
         let (remote_main_sha, branch_sha) = {
             let repo = client.open(&spec.path).map_err(AppError::git)?;
             let raw = repo.raw_repo().raw_repo();
@@ -328,7 +358,7 @@ async fn persist_draft_sources(
         record_draft_git_source(
             release_id,
             spec.system,
-            release_target_alias(spec.system, spec.area),
+            alias,
             version,
             &remote_main_sha,
             &branch_sha,

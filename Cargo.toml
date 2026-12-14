@@ -1,6 +1,6 @@
 [package]
 name = "wp-station"
-version = "1.0.0" #@gxl:set(version)
+version = "1.0.1" #@gxl:set(version)
 edition = "2024"
 build = "build.rs"
 
@@ -26,6 +26,7 @@ taplo = "0.14"
 chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2.0"
 orion-error = "0.9"
+orion-variate = "0.14"
 strum = { version = "0.28.0", features = ["derive"] }
 anyhow = "~1"
 lazy_static = "1.4"

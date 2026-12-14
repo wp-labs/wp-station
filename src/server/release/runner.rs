@@ -187,7 +187,9 @@ impl ReleaseTaskRunner {
             }
             return Ok(());
         }
-        let targets = find_release_targets_by_release(release_id).await?;
+        let targets = crate::server::release::latest_target_per_device_group(
+            find_release_targets_by_release(release_id).await?,
+        );
         let publish_targets = targets
             .iter()
             .filter(|target| target.operation == "publish")
@@ -207,33 +209,28 @@ impl ReleaseTaskRunner {
             return Ok(());
         }
 
-        if models
-            .iter()
-            .any(|target| target.status == ReleaseTargetStatus::FAIL.as_ref())
-        {
-            for target in pending_infra {
+        for target in pending_infra {
+            let Some(model) = models
+                .iter()
+                .find(|model| model.device_id == target.device_id)
+            else {
+                continue;
+            };
+            if model.status == ReleaseTargetStatus::FAIL.as_ref() {
                 update_release_target(
                     target.id,
                     ReleaseTargetUpdate {
                         status: Some(ReleaseTargetStatus::FAIL),
                         error_message: Some(Some("models 阶段失败，infra 未执行".to_string())),
                         response_status: Some(Some("SKIPPED".to_string())),
-                        response_summary: Some(Some("前置分组未全部发布成功".to_string())),
+                        response_summary: Some(Some("前置分组未发布成功".to_string())),
                         completed_at: Some(Some(Utc::now())),
                         next_poll_at: Some(None),
                         ..Default::default()
                     },
                 )
                 .await?;
-            }
-            return Ok(());
-        }
-
-        if models
-            .iter()
-            .all(|target| target.status == ReleaseTargetStatus::SUCCESS.as_ref())
-        {
-            for target in pending_infra {
+            } else if model.status == ReleaseTargetStatus::SUCCESS.as_ref() {
                 update_release_target(
                     target.id,
                     ReleaseTargetUpdate {
@@ -243,8 +240,11 @@ impl ReleaseTaskRunner {
                     },
                 )
                 .await?;
+                info!(
+                    "全量发布进入 infra 阶段: release_id={}, device_id={}",
+                    release_id, target.device_id
+                );
             }
-            info!("全量发布进入 infra 阶段: release_id={}", release_id);
         }
         Ok(())
     }

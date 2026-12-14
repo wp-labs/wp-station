@@ -21,6 +21,15 @@ use std::{
 /// 命令查找的优先搜索路径，兼容容器内 toolchain 安装目录。
 const TOOLCHAIN_SEARCH_PATHS: [&str; 2] = ["/app", "/app/toolchain"];
 
+/// 项目配置使用的 Git 变量优先读取进程环境，缺失时沿用 Station 的 Git 凭据。
+pub(crate) fn project_git_credentials() -> (String, String) {
+    let git = &Setting::load().git;
+    (
+        std::env::var("SEC_WP_GIT_USER").unwrap_or_else(|_| git.username.clone()),
+        std::env::var("SEC_WP_GIT_TOKEN").unwrap_or_else(|_| git.password.clone()),
+    )
+}
+
 /// 系统级项目校验目标。
 #[derive(Debug, Clone, Copy)]
 pub enum ProjectCheckTarget {
@@ -129,7 +138,14 @@ fn check_wparse_components_in_dir(
         .ok_or_else(|| AppError::Validation("项目路径包含无效字符".to_string()))?
         .to_string();
 
-    let dict = Default::default();
+    let mut dict = orion_variate::EnvDict::default();
+    let (git_user, git_token) = project_git_credentials();
+    if !git_user.is_empty() {
+        dict.insert("SEC_WP_GIT_USER", git_user.into());
+    }
+    if !git_token.is_empty() {
+        dict.insert("SEC_WP_GIT_TOKEN", git_token.into());
+    }
     let project = WarpProject::load(&project_path_str, PrjScope::Normal, &dict)
         .map_err(|e| AppError::Validation(format!("加载项目失败: {}", e)))?;
 
@@ -160,7 +176,10 @@ fn check_wfusion_in_dir(project_path: &Path, target: ProjectCheckTarget) -> Resu
     let what = target.to_wfusion_what();
     let binary = resolve_toolchain_command("wfadm");
 
+    let (git_user, git_token) = project_git_credentials();
     let output = Command::new(&binary)
+        .env("SEC_WP_GIT_USER", git_user)
+        .env("SEC_WP_GIT_TOKEN", git_token)
         .arg("check")
         .arg("--what")
         .arg(what)
@@ -211,6 +230,13 @@ fn disable_admin_api_for_local_validation(
 
     let content = std::fs::read_to_string(&conf_path).map_err(AppError::internal)?;
     let patched = patch_admin_api_runtime_disabled(&content);
+    // Station 当前依赖的 wp-proj 配置结构不识别 project_remote 的认证字段。
+    // 校验只检查本地项目内容，临时副本无需远端认证配置。
+    let patched = if system == SystemKind::Wparse {
+        remove_toml_section(&patched, "[project_remote]")
+    } else {
+        patched
+    };
     if patched != content {
         std::fs::write(&conf_path, patched).map_err(AppError::internal)?;
     }

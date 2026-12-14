@@ -328,7 +328,7 @@ fn preferred_non_empty<'a>(values: &[&'a str]) -> &'a str {
 
 fn infer_system_from_layout(layout: &RepoLayout) -> SystemKind {
     let models_root = layout.models_root.to_string_lossy();
-    if models_root.contains("wfusion-sec") || models_root.contains("wfusion-metrics") {
+    if models_root.contains("wfusion-sec") || models_root.contains("wfusion-ops") {
         SystemKind::WfusionSec
     } else {
         SystemKind::Wparse

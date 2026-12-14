@@ -216,9 +216,8 @@ async fn collect_release_diff_for_group(
         let repo = git_client.open(&project_path).map_err(AppError::git)?;
         // 新发布使用数据库记录的提交 SHA；旧发布没有 SHA 时才回退到 tag。
         let base_ref = if target_version.is_none() {
-            current_sha.clone().or_else(|| {
-                current_release.map(|release| format!("refs/heads/{}", release.version))
-            })
+            // 草稿始终以远端 main 为旧内容，本地候选分支为修改后内容。
+            Some("refs/remotes/origin/main".to_string())
         } else {
             previous_sha.clone().or_else(|| {
                 if previous_release.is_some() {
@@ -240,7 +239,9 @@ async fn collect_release_diff_for_group(
                 .clone()
                 .or_else(|| target_version.map(|v| format!("refs/tags/{v}")))
         } else {
-            Some("refs/remotes/origin/main".to_string())
+            current_sha.clone().or_else(|| {
+                current_release.map(|release| format!("refs/heads/{}", release.version))
+            })
         };
         let diff_result = repo
             .raw_repo()

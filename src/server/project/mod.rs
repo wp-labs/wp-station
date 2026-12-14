@@ -362,7 +362,15 @@ async fn import_project_dir(
 ) -> Result<ProjectImportResponse, AppError> {
     validate_legacy_project_dir(source_dir)?;
     validate_import_system(source_dir, system)?;
-    validate_project_in_dir(system, source_dir, ProjectCheckTarget::WholeProject)?;
+    let validation_dir = tempfile::tempdir().map_err(AppError::internal)?;
+    for name in ["conf", "connectors", "models", "topology"] {
+        copy_named_entry(source_dir, validation_dir.path(), name)?;
+    }
+    validate_project_in_dir(
+        system,
+        validation_dir.path(),
+        ProjectCheckTarget::WholeProject,
+    )?;
     let scope = detect_import_scope(source_dir)?;
     let source_label = source_dir.to_string_lossy().to_string();
     let previous_snapshot = load_project_snapshot_from_repo_layout(layout).ok();

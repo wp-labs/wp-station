@@ -6120,7 +6120,7 @@ dependencies = [
 [[package]]
 name = "tree-sitter-wpl"
 version = "0.0.1"
-source = "git+https://github.com/wp-labs/tree-sitter-wpl.git?branch=main#d026771dc5bb27be7fb442895b9383e9886554bf"
+source = "git+https://github.com/wp-labs/tree-sitter-wpl.git?branch=main#d89b9e2582751241146b0efdfa4e11c9b5046fbc"
 dependencies = [
  "cc",
  "tree-sitter",
@@ -7522,7 +7522,7 @@ dependencies = [
 
 [[package]]
 name = "wp-station"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "actix-files",
  "actix-web",
@@ -7538,6 +7538,7 @@ dependencies = [
  "mime_guess",
  "nix 0.31.3",
  "orion-error 0.9.0",
+ "orion-variate",
  "rand 0.10.3",
  "regex",
  "reqwest",

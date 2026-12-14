@@ -8,8 +8,8 @@ use crate::constants::release::{GROUP_ALL, GROUP_INFRA, GROUP_MODELS};
 use crate::db::{
     NewReleaseTarget, ReleaseGroup, ReleaseStatus, ReleaseTargetStatus, ReleaseTargetUpdate,
     create_release_targets, find_device_previous_success_version, find_devices_by_ids,
-    find_release_by_id, find_release_git_targets, find_release_targets_by_release,
-    update_release_group, update_release_pipeline, update_release_status, update_release_target,
+    find_release_by_id, find_release_targets_by_release, update_release_group,
+    update_release_pipeline, update_release_status, update_release_target,
 };
 use crate::error::AppError;
 use crate::utils::project_check::{ProjectCheckTarget, validate_project_in_dir};
@@ -120,7 +120,7 @@ pub async fn publish_release_logic(
     );
 
     // full publish 下两个区域必须在同一把工作区锁内合并和打 tag，避免保存/对账插入其间。
-    let mut git_groups = if release_system.is_wfusion() {
+    let git_groups = if release_system.is_wfusion() {
         // WFusion 的 models/infra 文件都在同一仓库中，只需准备并推送一次标签。
         vec![ReleaseGroup::Models]
     } else if full_publish {
@@ -128,18 +128,6 @@ pub async fn publish_release_logic(
     } else {
         vec![release_group]
     };
-    let existing_git_targets = find_release_git_targets(id).await?;
-    git_groups.retain(|group| {
-        let alias = match (release_system, group) {
-            (SystemKind::Wparse, ReleaseGroup::Models) => "wparse-models",
-            (SystemKind::Wparse, ReleaseGroup::Infra) => "wparse-infra",
-            (SystemKind::WfusionSec, _) => "wfusion-sec",
-            (SystemKind::WfusionMetrics, _) => "wfusion-ops",
-        };
-        !existing_git_targets
-            .iter()
-            .any(|target| target.repo == alias && target.phase == "TAG_PUSHED")
-    });
     if !git_groups.is_empty() {
         crate::server::push_and_tag_release_groups(
             id,

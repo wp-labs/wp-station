@@ -13,6 +13,7 @@ use tokio::time::sleep;
 use crate::constants::sandbox::WFUSION_RUNTIME_TCP_PORT;
 use crate::error::AppError;
 use crate::utils::SystemKind;
+use crate::utils::project_check::project_git_credentials;
 use crate::utils::sandbox::wfusion_source_overlay_path;
 
 /// 命令查找的优先搜索路径，沙盒环境中的 toolchain 安装目录。
@@ -27,6 +28,12 @@ fn resolve_toolchain_command(cmd: &str) -> PathBuf {
         }
     }
     PathBuf::from(cmd)
+}
+
+fn apply_project_git_credentials(cmd: &mut Command) {
+    let (user, token) = project_git_credentials();
+    cmd.env("SEC_WP_GIT_USER", user)
+        .env("SEC_WP_GIT_TOKEN", token);
 }
 
 /// 对 wparse daemon 进程的轻量封装，方便查询与终止。
@@ -112,6 +119,7 @@ pub async fn spawn_daemon(
     let daemon_cmd = daemon_command(system);
     let binary = resolve_toolchain_command(daemon_cmd);
     let mut cmd = Command::new(&binary);
+    apply_project_git_credentials(&mut cmd);
     let command_line = match system {
         SystemKind::Wparse => format!("{} daemon", binary.display()),
         SystemKind::WfusionSec | SystemKind::WfusionMetrics => format!(
@@ -621,7 +629,9 @@ pub fn ensure_tcp_port_available(port: u16) -> Result<(), AppError> {
 /// 在指定目录执行 `<admin_cmd> check` 并返回输出。
 async fn run_admin_check(project_dir: &Path, admin_cmd: &str) -> Result<String, AppError> {
     let binary = resolve_toolchain_command(admin_cmd);
-    let output = Command::new(&binary)
+    let mut cmd = Command::new(&binary);
+    apply_project_git_credentials(&mut cmd);
+    let output = cmd
         .arg("check")
         .current_dir(project_dir)
         .output()

@@ -4,6 +4,7 @@ use crate::utils::{configure_ssh_callbacks_with_key, ensure_ssh_url};
 use crate::{DiffResultWithFiles, DiffStats, FileDiffInfo};
 use git2::{Commit, ObjectType, Oid, Repository, Signature, Sort, StatusOptions};
 use std::path::{Path, PathBuf};
+use std::{cell::RefCell, rc::Rc};
 
 enum AuthConfig {
     UserPassword {
@@ -68,6 +69,39 @@ mod merge_check_tests {
         git(&local, &["push", "origin", ":refs/tags/v1.0.1"]);
         assert!(!repo.sync_remote_tag("v1.0.1").unwrap());
         assert!(repo.raw_repo().find_reference("refs/tags/v1.0.1").is_err());
+    }
+
+    #[test]
+    fn pushed_refs_are_confirmed_on_remote() {
+        let dir = tempfile::tempdir().unwrap();
+        let remote = dir.path().join("remote.git");
+        let local = dir.path().join("local");
+        std::fs::create_dir(&local).unwrap();
+        git(dir.path(), &["init", "--bare", remote.to_str().unwrap()]);
+        git(&local, &["init", "-b", "main"]);
+        git(&local, &["config", "user.name", "Station Test"]);
+        git(&local, &["config", "user.email", "station@test.local"]);
+        std::fs::write(local.join("config.toml"), "value = 1\n").unwrap();
+        git(&local, &["add", "."]);
+        git(&local, &["commit", "-m", "base"]);
+        git(
+            &local,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        git(&local, &["tag", "v1.0.1"]);
+
+        let repo = GitRepository::new_with_username_password(
+            Some("main".to_string()),
+            local,
+            "test".to_string(),
+            String::new(),
+        )
+        .unwrap();
+        repo.push_main().unwrap();
+        repo.push_tag("v1.0.1").unwrap();
+        let remote_repo = git2::Repository::open_bare(remote).unwrap();
+        assert!(remote_repo.find_reference("refs/heads/main").is_ok());
+        assert!(remote_repo.find_reference("refs/tags/v1.0.1").is_ok());
     }
 
     #[test]
@@ -938,13 +972,7 @@ impl GitRepository {
 
     /// 将指定本地分支推送到同名远端分支。
     pub fn push_branch(&self, branch: &str) -> Result<(), GitError> {
-        let mut remote = self.raw_repo().find_remote(DEFAULT_ORIGIN)?;
-        let callbacks = self.configure_remote_callbacks()?;
-        let mut options = git2::PushOptions::new();
-        options.remote_callbacks(callbacks);
-        let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
-        remote.push(&[&refspec], Some(&mut options))?;
-        Ok(())
+        self.push_ref(&format!("refs/heads/{branch}"))
     }
 
     /// 推送 main；远端非快进时返回错误，不强制覆盖远端提交。
@@ -1295,18 +1323,52 @@ impl GitRepository {
     /// * `Ok(())` - 成功推送标签
     /// * `Err(GitError)` - 推送失败时返回错误
     pub fn push_tag(&self, tag_name: &str) -> Result<(), GitError> {
+        self.push_ref(&format!("refs/tags/{tag_name}"))
+    }
+
+    /// 推送一个引用并核实远端确实保存了它。
+    /// libgit2 的 push 返回 Ok 时，远端仍可能在单个引用的状态中报告拒绝。
+    fn push_ref(&self, reference: &str) -> Result<(), GitError> {
         let mut remote = self.raw_repo().find_remote(DEFAULT_ORIGIN)?;
-
-        // 设置认证回调
-        let callbacks = self.configure_remote_callbacks()?;
-
+        let mut callbacks = self.configure_remote_callbacks()?;
+        let rejected = Rc::new(RefCell::new(None::<String>));
+        let rejected_for_callback = Rc::clone(&rejected);
+        let expected_reference = reference.to_string();
+        callbacks.push_update_reference(move |name, status| {
+            if name == expected_reference {
+                if let Some(message) = status {
+                    *rejected_for_callback.borrow_mut() = Some(message.to_string());
+                }
+            }
+            Ok(())
+        });
         let mut push_options = git2::PushOptions::new();
         push_options.remote_callbacks(callbacks);
-
-        // 推送标签
-        let refspec = format!("refs/tags/{}:refs/tags/{}", tag_name, tag_name);
+        let refspec = format!("{reference}:{reference}");
         remote.push(&[&refspec], Some(&mut push_options))?;
+        if let Some(message) = rejected.borrow().as_deref() {
+            return Err(GitError::InvalidOperation(format!(
+                "远端拒绝推送 {reference}: {message}"
+            )));
+        }
 
+        let expected_oid = self
+            .raw_repo()
+            .find_reference(reference)?
+            .target()
+            .ok_or_else(|| GitError::InvalidOperation(format!("本地引用缺少目标: {reference}")))?;
+        let callbacks = self.configure_remote_callbacks()?;
+        let connection = remote.connect_auth(git2::Direction::Fetch, Some(callbacks), None)?;
+        let remote_oid = connection
+            .list()?
+            .iter()
+            .find(|head| head.name() == reference)
+            .map(|head| head.oid());
+        if remote_oid != Some(expected_oid) {
+            return Err(GitError::InvalidOperation(format!(
+                "推送后远端引用未更新: {reference}, expected={expected_oid}, actual={remote_oid:?}"
+            )));
+        }
         Ok(())
     }
 

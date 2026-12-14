@@ -1,6 +1,6 @@
 //! 版本分支提交、main 合并与发布 tag。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::constants::release::GROUP_DRAFT;
@@ -138,15 +138,49 @@ async fn push_and_tag_release_internal(
 
     if let Some(release_id) = release_id {
         let sources = find_release_git_targets(release_id).await?;
+        let mut pending = Vec::new();
+        for (path, label, alias) in repositories {
+            let source = sources
+                .iter()
+                .find(|source| source.repo == alias)
+                .ok_or_else(|| AppError::validation("草稿缺少远端提交快照，请先同步远端"))?;
+            if source.phase == "TAG_PUSHED" {
+                let repo = client.open(&path).map_err(AppError::git)?;
+                if repo
+                    .raw_repo()
+                    .sync_remote_tag(version)
+                    .map_err(AppError::git)?
+                {
+                    let local_tag_commit = repo
+                        .raw_repo()
+                        .raw_repo()
+                        .revparse_single(&format!("refs/tags/{version}^{{commit}}"))
+                        .map_err(AppError::git)?
+                        .id()
+                        .to_string();
+                    if source.tag_sha.as_deref() != Some(local_tag_commit.as_str()) {
+                        return Err(AppError::validation(format!(
+                            "仓库 {alias} 的远端 tag {version} 与发布记录不一致"
+                        )));
+                    }
+                    continue;
+                }
+            }
+            pending.push((path, label, alias));
+        }
+        repositories = pending;
+        if repositories.is_empty() {
+            return Ok(());
+        }
+        let mut expected_mains = BTreeMap::new();
         for (path, _, alias) in &repositories {
             let source = sources
                 .iter()
-                .find(|source| source.repo == *alias && source.phase == "DRAFT")
+                .find(|source| {
+                    source.repo == *alias
+                        && matches!(source.phase.as_str(), "DRAFT" | "FAILED" | "TAG_PUSHED")
+                })
                 .ok_or_else(|| AppError::validation("草稿缺少远端提交快照，请先同步远端"))?;
-            let expected_main = source
-                .base_main_sha
-                .as_deref()
-                .ok_or_else(|| AppError::validation("草稿缺少远端 main 提交，请先同步远端"))?;
             let expected_branch = source
                 .branch_sha
                 .as_deref()
@@ -173,11 +207,28 @@ async fn push_and_tag_release_internal(
                 .map_err(AppError::git)?
                 .id()
                 .to_string();
+            let expected_main = if source.phase != "DRAFT" {
+                [
+                    source.final_main_sha.as_deref(),
+                    source.base_main_sha.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .find(|sha| *sha == actual_main)
+            } else {
+                source.base_main_sha.as_deref()
+            }
+            .ok_or_else(|| {
+                AppError::validation(format!(
+                    "仓库 {alias} 的远端 main 已变化，请先同步远端并重新查看 diff"
+                ))
+            })?;
             if actual_main != expected_main || actual_branch != expected_branch {
                 return Err(AppError::validation(format!(
                     "仓库 {alias} 的远端或草稿内容已变化，请先同步远端并重新查看 diff"
                 )));
             }
+            expected_mains.insert(*alias, expected_main.to_string());
         }
         for (_, _, alias) in &repositories {
             let source = sources.iter().find(|source| source.repo == *alias).unwrap();
@@ -186,7 +237,7 @@ async fn push_and_tag_release_internal(
                 system,
                 alias,
                 version,
-                source.base_main_sha.as_deref(),
+                expected_mains.get(alias).map(String::as_str),
                 source.branch_sha.as_deref(),
             )
             .await

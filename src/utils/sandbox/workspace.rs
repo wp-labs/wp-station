@@ -213,7 +213,7 @@ impl SandboxOverrideSpec {
     fn summary(self) -> String {
         match self.kind {
             SandboxOverrideKind::PatchWparseAdminApi => {
-                "admin_api.enabled=false, 移除 admin_api.auth, admin_api.tls.enabled=false"
+                "admin_api.enabled=false, admin_api.tls.enabled=false, project_remote.enabled=false"
                     .to_string()
             }
             SandboxOverrideKind::PatchWpsrcRuntime => format!(
@@ -905,7 +905,10 @@ fn patch_override_file(
 
 /// 将沙盒中的 wparse admin_api 整体关闭，并移除鉴权配置。
 fn patch_wparse_admin_api_runtime(content: &str) -> Result<String, AppError> {
-    Ok(patch_admin_api_runtime_disabled(content))
+    Ok(patch_section_enabled_false(
+        &patch_admin_api_runtime_disabled(content),
+        "[project_remote]",
+    ))
 }
 
 /// 将 wpsrc.toml 中 gen_udp source 切到沙盒运行时值，并关闭其他所有输入源。

@@ -8,10 +8,11 @@ use std::process::Command;
 use sea_orm::ConnectionTrait;
 use tempfile::TempDir;
 use wp_station::db::{
-    NewRelease, ReleaseGroup, ReleaseStatus, create_release, find_release_git_targets,
-    find_release_targets_by_release, find_workspace_git_sync_states, record_draft_git_source,
-    record_workspace_git_sync_failure, record_workspace_git_sync_success,
+    NewRelease, ReleaseGitTargetUpdate, ReleaseGroup, ReleaseStatus, create_release,
+    find_release_git_targets, find_release_targets_by_release, find_workspace_git_sync_states,
+    record_draft_git_source, record_workspace_git_sync_failure, record_workspace_git_sync_success,
     release_workspace_git_lock, renew_workspace_git_lock, try_acquire_workspace_git_lock,
+    update_release_git_target,
 };
 use wp_station::server::push_and_tag_release_groups;
 use wp_station::utils::SystemKind;
@@ -302,4 +303,39 @@ async fn migration_lock_sync_state_and_two_repo_publish_retry() {
             "successful retry should leave each remote tag at main"
         );
     }
+
+    // 已记录 TAG_PUSHED 的远端标签被运维删除后，重试必须以远端现状为准重新推送。
+    git(&models_remote, &["update-ref", "-d", "refs/tags/v1.0.1"]);
+    push_and_tag_release_groups(release_id, "v1.0.1", SystemKind::Wparse, &groups)
+        .await
+        .expect("retry should restore the missing models tag");
+    assert_eq!(
+        git(&models_remote, &["rev-parse", "refs/tags/v1.0.1^{}"]),
+        git(&models_remote, &["rev-parse", "refs/heads/main"])
+    );
+
+    // main 已推送、tag 未推送的失败状态应保留快照并从 tag 阶段恢复。
+    git(&infra_remote, &["update-ref", "-d", "refs/tags/v1.0.1"]);
+    update_release_git_target(
+        release_id,
+        "wparse-infra",
+        ReleaseGitTargetUpdate {
+            phase: "FAILED",
+            base_main_sha: None,
+            branch_sha: None,
+            final_main_sha: None,
+            tag_sha: None,
+            error_message: Some("tag push rejected"),
+            completed: true,
+        },
+    )
+    .await
+    .expect("record failed tag push");
+    push_and_tag_release_groups(release_id, "v1.0.1", SystemKind::Wparse, &groups)
+        .await
+        .expect("retry should recover the failed infra tag push");
+    assert_eq!(
+        git(&infra_remote, &["rev-parse", "refs/tags/v1.0.1^{}"]),
+        git(&infra_remote, &["rev-parse", "refs/heads/main"])
+    );
 }
