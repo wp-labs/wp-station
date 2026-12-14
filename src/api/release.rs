@@ -51,10 +51,8 @@ pub async fn reconcile_release_workspace_api(
     let draft_version = match reconcile_release_workspace(system).await {
         Ok(version) => version,
         Err(error) => {
-            if error.to_string().contains("同步草稿存在冲突") {
-                return Err(AppError::validation(
-                    "远端更新与本地草稿冲突，请打开草稿详情选择远程或本地",
-                ));
+            if matches!(error, AppError::Conflict { .. } | AppError::Validation(_)) {
+                return Err(error);
             }
             let setting = Setting::load();
             let detail = [

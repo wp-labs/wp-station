@@ -250,12 +250,20 @@ pub async fn reconcile_release_workspace(system: SystemKind) -> Result<Option<St
             let repo = client.open(&spec.path).map_err(AppError::git)?;
             repo.raw_repo()
                 .check_version_branch_merge(&draft.version)
-                .map_err(|error| {
-                    AppError::git(format!(
-                        "同步草稿存在冲突: system={}, area={}, error={error}",
-                        system.as_ref(),
-                        spec.area.as_ref()
-                    ))
+                .map_err(|error| match &error {
+                    wp_git::GitError::InvalidOperation(reason)
+                        if reason.starts_with("草稿与远端 main 存在文件冲突") =>
+                    {
+                        AppError::conflict_with_code(
+                            "RELEASE_DRAFT_CONFLICT",
+                            format!(
+                                "远端更新与本地草稿冲突: system={}, area={}；请打开草稿详情选择远程或本地",
+                                system.as_ref(),
+                                spec.area.as_ref()
+                            ),
+                        )
+                    }
+                    _ => AppError::git(error),
                 })?;
         }
         // 同步只更新远端 main；草稿候选保持本地内容供详情比较，
@@ -484,14 +492,27 @@ fn preserve_dirty_worktree_on_release_branch(
     let head_name = raw
         .head()
         .ok()
-        .and_then(|head| head.shorthand().map(str::to_string));
+        .and_then(|head| head.shorthand().ok().map(str::to_string));
     if head_name.as_deref() == Some(version) {
         return Ok(());
     }
-    if !matches!(head_name.as_deref(), Some("main" | DEPLOYED_BRANCH)) {
-        return Err(AppError::git(format!(
-            "本地存在未提交改动且当前分支不是已部署分支、main 或草稿分支: version={version}"
-        )));
+    let is_previous_version_branch = head_name
+        .as_deref()
+        .and_then(|name| name.strip_prefix('v'))
+        .is_some_and(|name| {
+            let parts = name.split('.').collect::<Vec<_>>();
+            parts.len() == 3
+                && parts
+                    .iter()
+                    .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        });
+    if !matches!(head_name.as_deref(), Some("main" | DEPLOYED_BRANCH))
+        && !is_previous_version_branch
+    {
+        return Err(AppError::conflict_with_code(
+            "LOCAL_GIT_WORKTREE_CONFLICT",
+            format!("本地仓库当前分支不能安全切换到草稿 {version}，请检查本地未提交文件"),
+        ));
     }
 
     let source_ref = raw
@@ -506,9 +527,10 @@ fn preserve_dirty_worktree_on_release_branch(
     match raw.find_reference(&format!("refs/heads/{version}")) {
         Ok(branch) if branch.target() == Some(source_oid) => {}
         Ok(_) => {
-            return Err(AppError::git(format!(
-                "草稿分支与当前分支不同且工作区有未提交改动: version={version}"
-            )));
+            return Err(AppError::conflict_with_code(
+                "LOCAL_GIT_WORKTREE_CONFLICT",
+                format!("草稿分支 {version} 与当前分支提交不同，无法带着未提交文件切换"),
+            ));
         }
         Err(_) => {
             let source = raw.find_commit(source_oid).map_err(AppError::git)?;
@@ -795,7 +817,7 @@ async fn repository_sync_snapshot(
         let head = raw.head().map_err(AppError::git)?;
         (
             remote_main_sha,
-            head.shorthand().map(str::to_string),
+            head.shorthand().ok().map(str::to_string),
             head.target().map(|oid| oid.to_string()),
         )
     };
@@ -870,7 +892,7 @@ async fn ensure_single_repository_inner(
     let old_url = raw
         .find_remote("origin")
         .ok()
-        .and_then(|remote| remote.url().map(str::to_string));
+        .and_then(|remote| remote.url().ok().map(str::to_string));
     let switched_remote = old_url.as_deref() != Some(spec.url.as_str());
     let dirty = !repo
         .status()
@@ -940,7 +962,7 @@ async fn ensure_single_repository_inner(
         raw.find_reference(&format!("refs/heads/{DEPLOYED_BRANCH}"))
             .and_then(|item| item.peel_to_commit()),
     ) && baseline.id() == deployed.id()
-        && baseline.message() == Some("Station empty deployed baseline")
+        && baseline.message().ok() == Some("Station empty deployed baseline")
     {
         repo.raw_repo()
             .initialize_deployed_from_main()
@@ -1144,4 +1166,62 @@ async fn has_unreleased_changes(
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod dirty_branch_tests {
+    use std::fs;
+    use std::process::Command;
+
+    use tempfile::TempDir;
+    use wp_git::{GitClient, GitConfig};
+
+    use super::preserve_dirty_worktree_on_release_branch;
+
+    fn git(path: &std::path::Path, args: &[&str]) {
+        let result = Command::new("git")
+            .args(args)
+            .current_dir(path)
+            .output()
+            .expect("git command");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    #[test]
+    fn carries_saved_file_from_previous_version_when_commits_match() {
+        let temp = TempDir::new().expect("temporary Git repository");
+        git(temp.path(), &["init", "-b", "main"]);
+        git(temp.path(), &["config", "user.name", "Station Test"]);
+        git(temp.path(), &["config", "user.email", "station@localhost"]);
+        fs::write(temp.path().join("rule.oml"), "original\n").expect("initial file");
+        git(temp.path(), &["add", "."]);
+        git(temp.path(), &["commit", "-m", "initial"]);
+        git(temp.path(), &["branch", "v1.0.2"]);
+        git(temp.path(), &["branch", "v1.0.3"]);
+        git(temp.path(), &["checkout", "v1.0.2"]);
+        fs::write(temp.path().join("rule.oml"), "saved change\n").expect("saved file");
+
+        let client = GitClient::new(GitConfig::new(String::new(), String::new()));
+        let repo = client.open(temp.path()).expect("open local repository");
+        preserve_dirty_worktree_on_release_branch(&repo, "v1.0.3")
+            .expect("switch to next draft without discarding saved file");
+
+        assert_eq!(
+            repo.raw_repo()
+                .raw_repo()
+                .head()
+                .expect("HEAD")
+                .shorthand()
+                .expect("branch"),
+            "v1.0.3"
+        );
+        assert_eq!(
+            fs::read_to_string(temp.path().join("rule.oml")).expect("saved file"),
+            "saved change\n"
+        );
+    }
 }

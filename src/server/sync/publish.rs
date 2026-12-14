@@ -67,7 +67,7 @@ pub(super) fn sync_repository_to_branch(
         .raw_repo()
         .head()
         .ok()
-        .and_then(|head| head.shorthand().map(str::to_string));
+        .and_then(|head| head.shorthand().ok().map(str::to_string));
     if branch.as_deref() != Some(version) {
         return Err(AppError::git(format!(
             "当前 Git 分支与草稿版本不一致: system={}, area={}, expected={version}, actual={}",
@@ -187,6 +187,21 @@ async fn push_and_tag_release_internal(
                 .ok_or_else(|| AppError::validation("草稿缺少候选提交，请先同步远端"))?;
             let repo = client.open(path).map_err(AppError::git)?;
             repo.raw_repo().fetch_all().map_err(AppError::git)?;
+            repo.raw_repo()
+                .check_version_branch_merge(version)
+                .map_err(|error| match &error {
+                    wp_git::GitError::InvalidOperation(reason)
+                        if reason.starts_with("草稿与远端 main 存在文件冲突") =>
+                    {
+                        AppError::conflict_with_code(
+                            "RELEASE_DRAFT_CONFLICT",
+                            format!(
+                                "仓库 {alias} 的本地草稿与远端 main 存在冲突，请在草稿详情选择远程或本地后再发布"
+                            ),
+                        )
+                    }
+                    _ => AppError::git(error),
+                })?;
             if repo
                 .raw_repo()
                 .sync_remote_tag(version)

@@ -664,14 +664,6 @@ function ReleaseDetailPage() {
           </h3>
         </header>
 
-        {detail.status === 'WAIT' && diffState.conflicts.length > 0 && (
-          <div className="release-conflict-warning" role="alert">
-            <p>本地草稿与远端最新代码存在冲突：{diffState.conflicts.join('、')}。请选择整个差异的处理方式。</p>
-            <button type="button" className="btn ghost" disabled={resolvingConflict} onClick={() => handleResolveConflict('remote')}>选用远程</button>
-            <button type="button" className="btn ghost" disabled={resolvingConflict} onClick={() => handleResolveConflict('local')}>选用本地</button>
-          </div>
-        )}
-
         <div className="release-summary">
           <div className="summary-item">
             <span className="summary-label">{t('systemRelease.status')}</span>
@@ -859,7 +851,16 @@ function ReleaseDetailPage() {
                 })}
               </div>
             </div>
-            <div className="release-diff-totals">
+            <div className="release-diff-header-actions">
+              {detail.status === 'WAIT' && diffState.conflicts.length > 0 && (
+                <div className="release-conflict-warning" role="alert">
+                  <strong>草稿冲突，禁止发布：{diffState.conflicts.join('、')}</strong>
+                  <span>请选择整个差异的处理方式</span>
+                  <button type="button" className="btn ghost" disabled={resolvingConflict} onClick={() => handleResolveConflict('remote')}>选用远程</button>
+                  <button type="button" className="btn ghost" disabled={resolvingConflict} onClick={() => handleResolveConflict('local')}>选用本地</button>
+                </div>
+              )}
+              <div className="release-diff-totals">
               <span className="release-diff-total-chip">
                 {t('systemRelease.changedFilesSummary')}: {totalDiffStats.files_changed}
               </span>
@@ -869,6 +870,7 @@ function ReleaseDetailPage() {
               <span className="release-diff-total-chip is-delete">
                 -{totalDiffStats.deletions}
               </span>
+              </div>
             </div>
           </header>
           <div className="release-diff-shell">

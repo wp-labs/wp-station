@@ -75,12 +75,15 @@ pub async fn get_release_diff_logic(
         };
         for (area, path) in paths {
             let repo = client.open(&path).map_err(AppError::git)?;
-            if repo
-                .raw_repo()
-                .check_version_branch_merge(&release.version)
-                .is_err()
-            {
-                conflicts.push(area.to_string());
+            if let Err(error) = repo.raw_repo().check_version_branch_merge(&release.version) {
+                match &error {
+                    wp_git::GitError::InvalidOperation(reason)
+                        if reason.starts_with("草稿与远端 main 存在文件冲突") =>
+                    {
+                        conflicts.push(area.to_string());
+                    }
+                    _ => return Err(AppError::git(error)),
+                }
             }
         }
     }

@@ -328,11 +328,6 @@ pub async fn save_rule_logic(
             write_rule_content(&layout, rule_type, &target_file_cloned, &content)?
         };
 
-        info!(
-            "规则配置保存成功: rule_type={:?}, file={}, path={}",
-            rule_type, target_file_cloned, written_path
-        );
-
         let commit_message = format!("规则改动: {} - {}", rule_type.as_ref(), target_file_cloned);
         sync_to_git(
             &commit_message,
@@ -340,7 +335,11 @@ pub async fn save_rule_logic(
             crate::db::ReleaseGroup::from_rule_type(rule_type),
         )
         .await?;
-        let _ = refresh_draft_release_logic(system, Some(&commit_message)).await;
+
+        info!(
+            "规则配置保存成功: rule_type={:?}, file={}, path={}",
+            rule_type, target_file_cloned, written_path
+        );
 
         Ok::<_, AppError>(())
     }

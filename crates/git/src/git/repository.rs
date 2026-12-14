@@ -442,7 +442,7 @@ impl GitRepository {
         let tree = self.raw_repo().find_tree(tree_id)?;
 
         // 确定parent commits
-        let parents = if head.name().is_some() {
+        let parents = if head.name().is_ok() {
             vec![head.peel_to_commit()?]
         } else {
             Vec::new()
@@ -592,7 +592,7 @@ impl GitRepository {
 
         let mut result = Vec::new();
         for entry in statuses.iter() {
-            if let Some(path) = entry.path() {
+            if let Ok(path) = entry.path() {
                 let path = Path::new(path);
                 if Self::should_ignore_repo_path(path) {
                     continue;
@@ -768,7 +768,7 @@ impl GitRepository {
         let references = repo
             .references()?
             .filter_map(Result::ok)
-            .filter_map(|reference| reference.name().map(str::to_string))
+            .filter_map(|reference| reference.name().ok().map(str::to_string))
             .filter(|name| {
                 name.starts_with("refs/remotes/origin/")
                     || name.starts_with("refs/tags/")
@@ -805,7 +805,10 @@ impl GitRepository {
             return Ok(());
         };
         let draft = branch.peel_to_commit()?;
-        let main = repo.find_reference("refs/heads/main")?.peel_to_commit()?;
+        let main = repo
+            .find_reference("refs/remotes/origin/main")
+            .or_else(|_| repo.find_reference("refs/heads/main"))?
+            .peel_to_commit()?;
         if draft.id() == main.id()
             || repo.graph_descendant_of(draft.id(), main.id())?
             || repo.graph_descendant_of(main.id(), draft.id())?
@@ -1204,7 +1207,7 @@ impl GitRepository {
         // 收集所有标签及其时间，使用 Vec 避免多次查询
         let mut tags_with_time: Vec<(String, i64)> = Vec::with_capacity(tag_names.len());
 
-        for tag_name in tag_names.iter().flatten() {
+        for tag_name in tag_names.iter().filter_map(Result::ok).flatten() {
             // 使用 revparse_single 一次性获取标签引用
             if let Ok(tag_ref) = repo.revparse_single(&format!("refs/tags/{}", tag_name)) {
                 if let Ok(commit) = tag_ref.peel_to_commit() {
@@ -1251,7 +1254,7 @@ impl GitRepository {
         let mut previous_time = 0i64;
         let mut previous_tag = "";
 
-        for tag_name in tag_names.iter().flatten() {
+        for tag_name in tag_names.iter().filter_map(Result::ok).flatten() {
             if tag_name == curr_version {
                 continue;
             }
@@ -1287,7 +1290,7 @@ impl GitRepository {
         let tag_names = self.raw_repo().tag_names(None)?;
         let mut tags = Vec::new();
 
-        for name in tag_names.iter().flatten() {
+        for name in tag_names.iter().filter_map(Result::ok).flatten() {
             tags.push(name.to_string());
         }
 

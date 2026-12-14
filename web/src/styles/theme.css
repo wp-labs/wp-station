@@ -1473,6 +1473,11 @@ body:not(.login-page) .connection-page-wrapper {
     width: 100%;
   }
 
+  .release-diff-header-actions {
+    justify-content: flex-start;
+    width: 100%;
+  }
+
   .warp-split-layout {
     flex-direction: column;
   }
@@ -2533,6 +2538,32 @@ body:not(.login-page) .connection-page-wrapper {
   font-weight: 600;
   color: var(--text);
   font-family: 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif;
+}
+
+.release-diff-header-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.release-conflict-warning {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.release-conflict-warning strong {
+  font-weight: 700;
+}
+
+.release-conflict-warning .btn {
+  border-color: var(--danger);
+  color: var(--danger);
 }
 
 .release-diff-hint {

@@ -289,7 +289,7 @@ impl AgentSyncService {
             for (agent, ip) in &mapping {
                 pipe.cmd("HSET").arg(&stage).arg(agent).arg(ip).ignore();
             }
-            pipe.query_async::<_, ()>(&mut redis)
+            pipe.query_async::<()>(&mut redis)
                 .await
                 .context("写入 Agent 临时映射失败")?;
             let count: i64 = redis::Script::new(PUBLISH_SCRIPT)

@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   fetchReleases,
   fetchReleaseDetail,
+  fetchReleaseDiff,
   fetchGitSyncStatus,
   fetchRestoreJob,
   reconcileReleaseWorkspace,
@@ -323,7 +324,8 @@ function SystemReleasePage() {
       await loadReleases();
       message.success(t('systemRelease.syncRemoteSuccess'));
     } catch (error) {
-      const isConflict = String(error?.message || '').includes('冲突');
+      const errorCode = error?.response?.data?.error?.code;
+      const isConflict = errorCode === 'RELEASE_DRAFT_CONFLICT';
       if (!isConflict) setGitInitError(true);
       message.error(isConflict
         ? '远端更新与本地草稿冲突，请打开草稿详情选择远程或本地'
@@ -402,6 +404,21 @@ function SystemReleasePage() {
    */
   const handlePublish = async (releaseRecord) => {
     if (publishSubmitLockRef.current) return;
+    if (String(releaseRecord.status).toUpperCase() === 'WAIT') {
+      try {
+        const diff = await fetchReleaseDiff(releaseRecord.id, { limit: 1 }, currentSystem);
+        if (diff?.conflicts?.length > 0) {
+          Modal.error({
+            title: '草稿存在冲突，无法发布',
+            content: `冲突仓库：${diff.conflicts.join('、')}。请打开草稿详情，选择远程或本地后再发布。`,
+          });
+          return;
+        }
+      } catch (error) {
+        message.error(error?.response?.data?.error?.message || '无法检查草稿冲突，请稍后重试');
+        return;
+      }
+    }
     const availableGroups = getAvailablePublishGroups(releaseRecord, currentSystem);
     if (availableGroups.length === 0) {
       Modal.warning({
