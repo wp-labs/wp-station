@@ -78,7 +78,10 @@
       "noData": "暂无示例数据",
       "noAvailable": "暂无可用示例，已展示默认示例",
       "fetchError": "获取示例失败",
-      "unnamed": "未命名示例"
+      "unnamed": "未命名示例",
+      "loadFirst": "加载示例",
+      "noDefaultExample": "默认配置中没有可用的 WPL 示例",
+      "defaultExampleLoaded": "已加载默认示例 {{name}} 的 WPL 和样例日志"
     },
     "logData": {
       "title": "日志数据",
@@ -422,6 +425,10 @@
     "geoCopyProgress": "导入进度",
     "geoAlreadyImported": "ip_geo 已有数据，禁止再次导入。",
     "intelTitle": "情报库同步",
+    "agentTitle": "Agent IP 同步",
+    "agentNotConfigured": "未注入 Prometheus 或 Redis 地址",
+    "agentHistory": "Agent 同步历史",
+    "agentCount": "Agent 数",
     "intelNotConfigured": "未注入 Doris 或 Redis 地址",
     "intelHistory": "情报同步历史",
     "intelRead": "源读取数",

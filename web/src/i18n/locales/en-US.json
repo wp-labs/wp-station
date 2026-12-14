@@ -78,7 +78,10 @@
       "noData": "No example data",
       "noAvailable": "No examples available, showing default examples",
       "fetchError": "Failed to fetch examples",
-      "unnamed": "Unnamed Example"
+      "unnamed": "Unnamed Example",
+      "loadFirst": "Load Example",
+      "noDefaultExample": "No WPL example found in the default configuration",
+      "defaultExampleLoaded": "Loaded WPL and sample log for default example {{name}}"
     },
     "logData": {
       "title": "Log Data",
@@ -307,6 +310,10 @@
     "geoCopyProgress": "Import Progress",
     "geoAlreadyImported": "ip_geo already contains data. Another import is disabled.",
     "intelTitle": "Threat Intel Sync",
+    "agentTitle": "Agent IP Sync",
+    "agentNotConfigured": "Prometheus or Redis address is not configured",
+    "agentHistory": "Agent Sync History",
+    "agentCount": "Agent Count",
     "intelNotConfigured": "Doris or Redis address is not configured",
     "intelHistory": "Intel Sync History",
     "intelRead": "Source Rows",
