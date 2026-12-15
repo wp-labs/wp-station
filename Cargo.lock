@@ -3799,8 +3799,22 @@ dependencies = [
 
 [[package]]
 name = "orion_exp"
-version = "1.47.0"
-source = "git+https://github.com/wp-labs/wp-motor?tag=v1.47.0#091596418304edeb29fb02f1576365d8bed09462"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f2b04bb25c0124da3eac211df7bf558f571c588e05c4ee9ba8e138ed5bc43cb"
+dependencies = [
+ "arcstr",
+ "chrono",
+ "derive-getters",
+ "ipnet",
+ "smol_str",
+ "wildmatch",
+]
+
+[[package]]
+name = "orion_exp"
+version = "0.2.0"
+source = "git+https://github.com/wp-labs/wp-motor?tag=v1.49.2#511cc115139f19d4ae3e59455ac3d889bed53520"
 dependencies = [
  "arcstr",
  "chrono",
@@ -3812,8 +3826,8 @@ dependencies = [
 
 [[package]]
 name = "orion_overload"
-version = "1.47.0"
-source = "git+https://github.com/wp-labs/wp-motor?tag=v1.47.0#091596418304edeb29fb02f1576365d8bed09462"
+version = "1.49.2"
+source = "git+https://github.com/wp-labs/wp-motor?tag=v1.49.2#511cc115139f19d4ae3e59455ac3d889bed53520"
 dependencies = [
  "anyhow",
  "derive-getters",
@@ -5755,7 +5769,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.52.0",
@@ -6488,8 +6502,8 @@ dependencies = [
 
 [[package]]
 name = "wf-cep"
-version = "2.14.1"
-source = "git+https://github.com/wp-labs/wp-reactor.git?tag=v2.14.1#f5f209d5b455a8cddf77f3c3e3aa47f85ae7df0d"
+version = "2.17.1"
+source = "git+https://github.com/wp-labs/wp-reactor.git?tag=v2.17.1#956fe77ba9d55cf1fcdb1074f7d470dc265ae68b"
 dependencies = [
  "arrow",
  "chrono",
@@ -6509,8 +6523,8 @@ dependencies = [
 
 [[package]]
 name = "wf-config"
-version = "2.14.1"
-source = "git+https://github.com/wp-labs/wp-reactor.git?tag=v2.14.1#f5f209d5b455a8cddf77f3c3e3aa47f85ae7df0d"
+version = "2.17.1"
+source = "git+https://github.com/wp-labs/wp-reactor.git?tag=v2.17.1#956fe77ba9d55cf1fcdb1074f7d470dc265ae68b"
 dependencies = [
  "chrono",
  "glob",
@@ -6537,8 +6551,8 @@ dependencies = [
 
 [[package]]
 name = "wf-data"
-version = "2.14.1"
-source = "git+https://github.com/wp-labs/wp-reactor.git?tag=v2.14.1#f5f209d5b455a8cddf77f3c3e3aa47f85ae7df0d"
+version = "2.17.1"
+source = "git+https://github.com/wp-labs/wp-reactor.git?tag=v2.17.1#956fe77ba9d55cf1fcdb1074f7d470dc265ae68b"
 dependencies = [
  "chrono",
  "serde_json",
@@ -6546,8 +6560,8 @@ dependencies = [
 
 [[package]]
 name = "wf-engine"
-version = "2.14.1"
-source = "git+https://github.com/wp-labs/wp-reactor.git?tag=v2.14.1#f5f209d5b455a8cddf77f3c3e3aa47f85ae7df0d"
+version = "2.17.1"
+source = "git+https://github.com/wp-labs/wp-reactor.git?tag=v2.17.1#956fe77ba9d55cf1fcdb1074f7d470dc265ae68b"
 dependencies = [
  "arrow",
  "async-trait",
@@ -6576,12 +6590,13 @@ dependencies = [
  "wildmatch",
  "wp-connector-api",
  "wp-model-core",
+ "wp-sink-filter 0.1.2 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
 name = "wf-lang"
-version = "2.14.1"
-source = "git+https://github.com/wp-labs/wp-reactor.git?tag=v2.14.1#f5f209d5b455a8cddf77f3c3e3aa47f85ae7df0d"
+version = "2.17.1"
+source = "git+https://github.com/wp-labs/wp-reactor.git?tag=v2.17.1#956fe77ba9d55cf1fcdb1074f7d470dc265ae68b"
 dependencies = [
  "jumo-derive",
  "orion-error",
@@ -6923,9 +6938,9 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "wp-arrow"
-version = "0.4.2"
+version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5823185ff74770013d8b161cd720bbf190bba995f949b579bff988a5432be377"
+checksum = "05b5fa8a7839227c91d16080e56cea4760bd8fb2b48286e911700f12029867d2"
 dependencies = [
  "arrow",
  "chrono",
@@ -6936,8 +6951,8 @@ dependencies = [
 
 [[package]]
 name = "wp-cli-core"
-version = "1.47.0"
-source = "git+https://github.com/wp-labs/wp-motor?tag=v1.47.0#091596418304edeb29fb02f1576365d8bed09462"
+version = "1.49.2"
+source = "git+https://github.com/wp-labs/wp-motor?tag=v1.49.2#511cc115139f19d4ae3e59455ac3d889bed53520"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6956,10 +6971,21 @@ dependencies = [
 
 [[package]]
 name = "wp-condition"
-version = "1.47.0"
-source = "git+https://github.com/wp-labs/wp-motor?tag=v1.47.0#091596418304edeb29fb02f1576365d8bed09462"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92cca4b3d95ce3472eb9a09435df989c251169540b07d8cf7e189c8602ed1335"
 dependencies = [
- "orion_exp",
+ "orion_exp 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "winnow 1.0.4",
+ "wp-primitives",
+]
+
+[[package]]
+name = "wp-condition"
+version = "0.1.0"
+source = "git+https://github.com/wp-labs/wp-motor?tag=v1.49.2#511cc115139f19d4ae3e59455ac3d889bed53520"
+dependencies = [
+ "orion_exp 0.2.0 (git+https://github.com/wp-labs/wp-motor?tag=v1.49.2)",
  "winnow 1.0.4",
  "wp-primitives",
 ]
@@ -6985,8 +7011,8 @@ dependencies = [
 
 [[package]]
 name = "wp-config"
-version = "1.47.0"
-source = "git+https://github.com/wp-labs/wp-motor?tag=v1.47.0#091596418304edeb29fb02f1576365d8bed09462"
+version = "1.49.2"
+source = "git+https://github.com/wp-labs/wp-motor?tag=v1.49.2#511cc115139f19d4ae3e59455ac3d889bed53520"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7001,7 +7027,7 @@ dependencies = [
  "orion-error",
  "orion-variate",
  "orion_conf",
- "orion_exp",
+ "orion_exp 0.2.0 (git+https://github.com/wp-labs/wp-motor?tag=v1.49.2)",
  "orion_overload",
  "serde",
  "serde_derive",
@@ -7010,16 +7036,17 @@ dependencies = [
  "toml",
  "wildmatch",
  "winnow 1.0.4",
- "wp-condition",
+ "wp-condition 0.1.0 (git+https://github.com/wp-labs/wp-motor?tag=v1.49.2)",
  "wp-conf-base",
  "wp-connector-api",
  "wp-data-utils",
  "wp-error",
  "wp-knowledge",
- "wp-lang 0.10.0",
+ "wp-lang",
  "wp-log",
  "wp-model-core",
  "wp-primitives",
+ "wp-sink-filter 0.1.2 (git+https://github.com/wp-labs/wp-motor?tag=v1.49.2)",
  "wp-specs",
 ]
 
@@ -7117,15 +7144,15 @@ dependencies = [
 
 [[package]]
 name = "wp-data-utils"
-version = "1.47.0"
-source = "git+https://github.com/wp-labs/wp-motor?tag=v1.47.0#091596418304edeb29fb02f1576365d8bed09462"
+version = "1.49.2"
+source = "git+https://github.com/wp-labs/wp-motor?tag=v1.49.2#511cc115139f19d4ae3e59455ac3d889bed53520"
 dependencies = [
  "arcstr",
  "chrono",
  "derive_builder",
  "lru",
  "orion-error",
- "orion_exp",
+ "orion_exp 0.2.0 (git+https://github.com/wp-labs/wp-motor?tag=v1.49.2)",
  "serde",
  "serde_derive",
  "serde_json",
@@ -7135,8 +7162,8 @@ dependencies = [
 
 [[package]]
 name = "wp-engine"
-version = "1.47.0"
-source = "git+https://github.com/wp-labs/wp-motor?tag=v1.47.0#091596418304edeb29fb02f1576365d8bed09462"
+version = "1.49.2"
+source = "git+https://github.com/wp-labs/wp-motor?tag=v1.49.2#511cc115139f19d4ae3e59455ac3d889bed53520"
 dependencies = [
  "anyhow",
  "async-broadcast",
@@ -7172,7 +7199,7 @@ dependencies = [
  "orion-sec",
  "orion-variate",
  "orion_conf",
- "orion_exp",
+ "orion_exp 0.2.0 (git+https://github.com/wp-labs/wp-motor?tag=v1.49.2)",
  "orion_overload",
  "rand 0.10.3",
  "regex",
@@ -7202,7 +7229,7 @@ dependencies = [
  "wp-data-utils",
  "wp-error",
  "wp-knowledge",
- "wp-lang 0.10.0",
+ "wp-lang",
  "wp-log",
  "wp-model-core",
  "wp-oml",
@@ -7279,52 +7306,9 @@ dependencies = [
 
 [[package]]
 name = "wp-lang"
-version = "0.8.2"
+version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1cc4ed8a5f02f953e7a015959c5b277236260ee0d4a52ecfe9d2455f98ff52b5"
-dependencies = [
- "ahash",
- "base64 0.23.1",
- "bytes",
- "chrono",
- "contracts",
- "derive-getters",
- "derive_more",
- "glob",
- "hex",
- "ipnet",
- "log",
- "mailchecker",
- "once_cell",
- "orion-error",
- "phone",
- "rand 0.10.3",
- "regex",
- "serde",
- "serde_json",
- "smol_str",
- "strfmt",
- "thiserror 2.0.21",
- "toml",
- "unicode-segmentation",
- "url",
- "wildmatch",
- "winnow 1.0.4",
- "wp-data-fmt",
- "wp-error",
- "wp-log",
- "wp-model-core",
- "wp-parse-api",
- "wp-primitives",
- "wp-source-types",
- "wp-specs",
-]
-
-[[package]]
-name = "wp-lang"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "96c307610f25e7b0030607d1e746dab05461b79234e4bd2f2e10c81f76066d7e"
+checksum = "282138997e6433333cd19aab3cb87ed3eb2142cc56f0ff6529e74fa1d6ae8fdb"
 dependencies = [
  "ahash",
  "base64 0.23.1",
@@ -7389,9 +7373,9 @@ dependencies = [
 
 [[package]]
 name = "wp-model-core"
-version = "0.10.2"
+version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5378e2af07180040108a12496bb95814cbcad4bd4dcfd91ddde4d721712eec78"
+checksum = "1e16b253937c71b70cb2ed7c347349b570495504e6140907031aaf0d6229efe2"
 dependencies = [
  "bytes",
  "chrono",
@@ -7404,8 +7388,8 @@ dependencies = [
 
 [[package]]
 name = "wp-oml"
-version = "1.47.0"
-source = "git+https://github.com/wp-labs/wp-motor?tag=v1.47.0#091596418304edeb29fb02f1576365d8bed09462"
+version = "1.49.2"
+source = "git+https://github.com/wp-labs/wp-motor?tag=v1.49.2#511cc115139f19d4ae3e59455ac3d889bed53520"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -7434,7 +7418,7 @@ dependencies = [
  "orion-error",
  "orion-variate",
  "orion_conf",
- "orion_exp",
+ "orion_exp 0.2.0 (git+https://github.com/wp-labs/wp-motor?tag=v1.49.2)",
  "parse-display",
  "parse-display-derive 0.11.0",
  "regex",
@@ -7453,12 +7437,12 @@ dependencies = [
  "url",
  "wildmatch",
  "winnow 1.0.4",
- "wp-condition",
+ "wp-condition 0.1.0 (git+https://github.com/wp-labs/wp-motor?tag=v1.49.2)",
  "wp-data-fmt",
  "wp-data-utils",
  "wp-error",
  "wp-knowledge",
- "wp-lang 0.10.0",
+ "wp-lang",
  "wp-log",
  "wp-model-core",
  "wp-primitives",
@@ -7491,8 +7475,8 @@ dependencies = [
 
 [[package]]
 name = "wp-proj"
-version = "1.47.0"
-source = "git+https://github.com/wp-labs/wp-motor?tag=v1.47.0#091596418304edeb29fb02f1576365d8bed09462"
+version = "1.49.2"
+source = "git+https://github.com/wp-labs/wp-motor?tag=v1.49.2#511cc115139f19d4ae3e59455ac3d889bed53520"
 dependencies = [
  "anyhow",
  "comfy-table",
@@ -7514,9 +7498,38 @@ dependencies = [
  "wp-engine",
  "wp-error",
  "wp-knowledge",
- "wp-lang 0.10.0",
+ "wp-lang",
  "wp-log",
  "wp-oml",
+]
+
+[[package]]
+name = "wp-sink-filter"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3103076c3deae6b0efc5226d9df17bca99b6f55b9fd2d85b10a70e7ac07fd336"
+dependencies = [
+ "chrono",
+ "orion_exp 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "thiserror 2.0.21",
+ "winnow 1.0.4",
+ "wp-condition 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "wp-model-core",
+ "wp-primitives",
+]
+
+[[package]]
+name = "wp-sink-filter"
+version = "0.1.2"
+source = "git+https://github.com/wp-labs/wp-motor?tag=v1.49.2#511cc115139f19d4ae3e59455ac3d889bed53520"
+dependencies = [
+ "chrono",
+ "orion_exp 0.2.0 (git+https://github.com/wp-labs/wp-motor?tag=v1.49.2)",
+ "thiserror 2.0.21",
+ "winnow 1.0.4",
+ "wp-condition 0.1.0 (git+https://github.com/wp-labs/wp-motor?tag=v1.49.2)",
+ "wp-model-core",
+ "wp-primitives",
 ]
 
 [[package]]
@@ -7590,7 +7603,7 @@ dependencies = [
  "wp-data-utils",
  "wp-git",
  "wp-knowledge",
- "wp-lang 0.8.2",
+ "wp-lang",
  "wp-model-core",
  "wp-oml",
  "wp-parse-api",
@@ -7638,8 +7651,8 @@ dependencies = [
 
 [[package]]
 name = "wp-stats"
-version = "1.47.0"
-source = "git+https://github.com/wp-labs/wp-motor?tag=v1.47.0#091596418304edeb29fb02f1576365d8bed09462"
+version = "1.49.2"
+source = "git+https://github.com/wp-labs/wp-motor?tag=v1.49.2#511cc115139f19d4ae3e59455ac3d889bed53520"
 dependencies = [
  "anyhow",
  "chrono",

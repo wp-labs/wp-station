@@ -14,9 +14,12 @@ Note:
 ## [1.0.3] - 2026-12-15
 
 ### Changed
+- `[git]` 仓库地址改用 `wp_*`、`wf_*` 命名并兼容读取旧键；WParse 的规则与设施仓库分别配置 `wp_models_branch`、`wp_infra_branch`，两个 WFusion 工作区各自配置目标分支。未配置时沿用 main；版本号后缀由规则仓库分支决定。
 - 更新 OML 编辑器的语法文件和高亮规则，补充数组、排序、限制、时间转换等语法的高亮支持。
+- 适配 `wp-motor v1.49.2` 与 `wp-reactor v2.17.1`，同步更新 `wp-lang`、`wp-model-core`、`wp-arrow` 等兼容依赖的锁定版本。
 
 ### Fixed
+- 修复升级规则引擎后 Cargo 因 `wp-model-core`、`wp-arrow` 旧锁定版本发生依赖冲突，以及旧版 `wp-lang` 编译失败的问题。
 - 显式启用 `git2` 0.21 的 HTTPS 和 SSH 传输支持，修复升级后私有远端仓库克隆报 `there is no TLS stream available`。
 - 发布详情缺少本地仓库时明确提示 `git_repos` 目录问题，发布页不再把所有仓库未就绪状态误报为远端连接失败。
 - Docker 镜像预建可由非 root 进程写入的 `/app/git_repos`；部署文档明确该目录需持久化挂载。
@@ -34,7 +37,7 @@ Note:
 ## [1.0.0] - 2026-12-14
 
 ### Added
-- 将工作区拆分为 `wparse`、`wfusion-sec`、`wfusion-metrics`；旧 WFusion 连接归入 sec，三个工作区的设备和发布目标分别筛选。
+- 将工作区拆分为 `wparse`、`wfusion-sec`、`wfusion-ops`；旧 WFusion 连接归入 sec，三个工作区的设备和发布目标分别筛选。
 - 配置四个独立的 Git 远端；首次初始化从远端 `main` 建立本地仓库及隐藏的 `v1.0.0` 基线。每五分钟或点击页面同步按钮对账远端更新，并为变更创建草稿。
 - 持久化发布涉及的仓库提交、main/tag 推进阶段和错误；增加数据库工作区锁，避免多个 Station 进程同时改写同一仓库。
 - 支持从忽略的 `config/config.local.toml` 或环境变量提供私有仓库凭据，仓库中提供无凭据的示例文件。

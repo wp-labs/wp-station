@@ -61,7 +61,7 @@ fn init_test_environment() {
                 ("WP_STATION__GIT__WPARSE_MODELS_URL", "wparse-models"),
                 ("WP_STATION__GIT__WPARSE_INFRA_URL", "wparse-infra"),
                 ("WP_STATION__GIT__WFUSION_SEC_URL", "wfusion-sec"),
-                ("WP_STATION__GIT__WFUSION_METRICS_URL", "wfusion-ops"),
+                ("WP_STATION__GIT__WFUSION_OPS_URL", "wfusion-ops"),
             ] {
                 std::env::set_var(key, remotes.join(format!("{name}.git")));
             }
@@ -195,7 +195,7 @@ pub fn unique_name(prefix: &str) -> String {
 async fn cleanup_test_artifacts() {
     let wparse_layout = layout_for_system(SystemKind::Wparse);
     let wfusion_layout = layout_for_system(SystemKind::WfusionSec);
-    let wfusion_ops_layout = layout_for_system(SystemKind::WfusionMetrics);
+    let wfusion_ops_layout = layout_for_system(SystemKind::WfusionOps);
     for (path, remote_name) in [
         (&wparse_layout.models_root, "wparse-models"),
         (&wparse_layout.infra_root, "wparse-infra"),

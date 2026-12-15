@@ -21,6 +21,104 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 }
 
 #[tokio::test]
+async fn configured_alpha_branch_is_cloned_and_pushed_without_changing_main() {
+    let temp = TempDir::new().unwrap();
+    let origin = temp.path().join("origin.git");
+    let source = temp.path().join("source");
+    let checkout = temp.path().join("checkout");
+    let infra_checkout = temp.path().join("infra-checkout");
+    fs::create_dir_all(&source).unwrap();
+    git(
+        temp.path(),
+        &[
+            "init",
+            "--bare",
+            "--initial-branch=main",
+            origin.to_str().unwrap(),
+        ],
+    );
+    git(&source, &["init", "--initial-branch=main"]);
+    git(&source, &["config", "user.name", "Station Test"]);
+    git(&source, &["config", "user.email", "station@test.local"]);
+    fs::write(source.join("rule.txt"), "main\n").unwrap();
+    git(&source, &["add", "."]);
+    git(&source, &["commit", "-m", "main"]);
+    git(
+        &source,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    git(&source, &["push", "origin", "main"]);
+    let main_sha = git(&source, &["rev-parse", "main"]);
+    git(&source, &["checkout", "-b", "alpha"]);
+    fs::write(source.join("rule.txt"), "alpha\n").unwrap();
+    git(&source, &["add", "."]);
+    git(&source, &["commit", "-m", "alpha"]);
+    git(&source, &["push", "origin", "alpha"]);
+
+    let infra_client = GitClient::new(GitConfig::new(String::new(), String::new()));
+    infra_client
+        .clone_existing(origin.to_str().unwrap(), &infra_checkout)
+        .await
+        .unwrap();
+    assert_eq!(git(&infra_checkout, &["branch", "--show-current"]), "main");
+    assert_eq!(
+        fs::read_to_string(infra_checkout.join("rule.txt")).unwrap(),
+        "main\n"
+    );
+
+    let client =
+        GitClient::new(GitConfig::new(String::new(), String::new()).with_branch("alpha".into()));
+    let repo = client
+        .clone_existing(origin.to_str().unwrap(), &checkout)
+        .await
+        .unwrap();
+    assert_eq!(git(&checkout, &["branch", "--show-current"]), "alpha");
+    repo.raw_repo().initialize_deployed_from_main().unwrap();
+    assert_eq!(
+        git(
+            &checkout,
+            &["rev-parse", "refs/station/branch-baselines/alpha"]
+        ),
+        git(&checkout, &["rev-parse", "refs/heads/alpha"])
+    );
+    assert_eq!(
+        fs::read_to_string(checkout.join("rule.txt")).unwrap(),
+        "alpha\n"
+    );
+    repo.raw_repo()
+        .ensure_version_branch("v1.0.1-alpha")
+        .unwrap();
+    repo.raw_repo().checkout_branch("v1.0.1-alpha").unwrap();
+    fs::write(checkout.join("rule.txt"), "station-alpha\n").unwrap();
+    repo.add_all().unwrap();
+    repo.commit("candidate").unwrap();
+    repo.raw_repo()
+        .merge_branch_into("alpha", "v1.0.1-alpha")
+        .unwrap();
+    repo.raw_repo().push_main().unwrap();
+    let alpha_commit = repo
+        .raw_repo()
+        .raw_repo()
+        .find_reference("refs/heads/alpha")
+        .unwrap()
+        .peel_to_commit()
+        .unwrap();
+    repo.raw_repo()
+        .ensure_tag_at("v1.0.1-alpha", alpha_commit.id())
+        .unwrap();
+    repo.raw_repo().push_tag("v1.0.1-alpha").unwrap();
+    assert_eq!(
+        git(&origin, &["show", "refs/heads/alpha:rule.txt"]),
+        "station-alpha"
+    );
+    assert_eq!(git(&origin, &["rev-parse", "refs/heads/main"]), main_sha);
+    assert_eq!(
+        git(&origin, &["rev-parse", "refs/tags/v1.0.1-alpha^{}"]),
+        git(&origin, &["rev-parse", "refs/heads/alpha"])
+    );
+}
+
+#[tokio::test]
 async fn wfusion_partial_restore_keeps_other_workspace_files_and_does_not_move_main_early() {
     let temp = TempDir::new().expect("temporary directory should be created");
     let origin = temp.path().join("origin.git");

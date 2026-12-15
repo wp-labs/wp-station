@@ -693,14 +693,17 @@ impl GitRepository {
 
     /// 确保本地 main 只快进到远端 main；远端改写或本地分叉时停止并报告。
     pub fn fast_forward_main_from_origin(&self) -> Result<(), GitError> {
+        let branch = &self.branch;
+        let remote_ref = format!("refs/remotes/origin/{branch}");
+        let local_ref_name = format!("refs/heads/{branch}");
         let remote_main = self
             .raw_repo()
-            .find_reference("refs/remotes/origin/main")?
+            .find_reference(&remote_ref)?
             .peel_to_commit()?;
-        let mut local_ref = match self.raw_repo().find_reference("refs/heads/main") {
+        let mut local_ref = match self.raw_repo().find_reference(&local_ref_name) {
             Ok(reference) => reference,
             Err(_) => self.raw_repo().reference(
-                "refs/heads/main",
+                &local_ref_name,
                 remote_main.id(),
                 true,
                 "Create main from origin/main",
@@ -729,28 +732,31 @@ impl GitRepository {
         {
             return Ok(());
         }
-        Err(GitError::InvalidOperation(
-            "本地 main 与远端 main 已分叉，自动同步已停止".to_string(),
-        ))
+        Err(GitError::InvalidOperation(format!(
+            "本地目标分支 {branch} 与远端已分叉，自动同步已停止"
+        )))
     }
 
     /// 第一次切换到独立远端仓库时，让其 main 成为本地 main 的新历史基点。
     pub fn reset_main_to_origin(&self) -> Result<(), GitError> {
+        let branch = &self.branch;
+        let remote_ref = format!("refs/remotes/origin/{branch}");
+        let local_ref_name = format!("refs/heads/{branch}");
         let remote_main = self
             .raw_repo()
-            .find_reference("refs/remotes/origin/main")?
+            .find_reference(&remote_ref)?
             .peel_to_commit()?;
-        let mut local_main = match self.raw_repo().find_reference("refs/heads/main") {
+        let mut local_main = match self.raw_repo().find_reference(&local_ref_name) {
             Ok(reference) => reference,
             Err(_) => self.raw_repo().reference(
-                "refs/heads/main",
+                &local_ref_name,
                 remote_main.id(),
                 true,
                 "Reset main to new origin",
             )?,
         };
         local_main.set_target(remote_main.id(), "Use newly configured origin/main")?;
-        self.raw_repo().set_head("refs/heads/main")?;
+        self.raw_repo().set_head(&local_ref_name)?;
         let mut checkout = git2::build::CheckoutBuilder::new();
         checkout.force();
         self.raw_repo()
@@ -764,9 +770,10 @@ impl GitRepository {
     /// 当前远端的成功基线，也避免同名旧草稿分支污染新仓库。
     pub fn clear_history_for_remote_switch(&self) -> Result<(), GitError> {
         let repo = self.raw_repo();
-        if let Ok(main_ref) = repo.find_reference("refs/heads/main") {
+        let local_ref_name = format!("refs/heads/{}", self.branch);
+        if let Ok(main_ref) = repo.find_reference(&local_ref_name) {
             let main_commit = main_ref.peel_to_commit()?;
-            repo.set_head("refs/heads/main")?;
+            repo.set_head(&local_ref_name)?;
             let mut checkout = git2::build::CheckoutBuilder::new();
             checkout.force();
             repo.checkout_tree(main_commit.as_object(), Some(&mut checkout))?;
@@ -780,7 +787,7 @@ impl GitRepository {
                 name.starts_with("refs/remotes/origin/")
                     || name.starts_with("refs/tags/")
                     || name.starts_with("refs/station/")
-                    || (name.starts_with("refs/heads/") && name != "refs/heads/main")
+                    || (name.starts_with("refs/heads/") && name != &local_ref_name)
             })
             .collect::<Vec<_>>();
         for name in references {
@@ -798,11 +805,11 @@ impl GitRepository {
         if self.raw_repo().find_reference(&branch_ref_name).is_err() {
             let start = self
                 .raw_repo()
-                .find_reference("refs/heads/main")?
+                .find_reference(&format!("refs/heads/{}", self.branch))?
                 .peel_to_commit()?;
             self.raw_repo().branch(version, &start, false)?;
         }
-        self.merge_branch_into(version, "main")
+        self.merge_branch_into(version, &self.branch)
     }
 
     /// 只检查草稿分支合并 main 是否会冲突，不移动任何引用。
@@ -813,8 +820,8 @@ impl GitRepository {
         };
         let draft = branch.peel_to_commit()?;
         let main = repo
-            .find_reference("refs/remotes/origin/main")
-            .or_else(|_| repo.find_reference("refs/heads/main"))?
+            .find_reference(&format!("refs/remotes/origin/{}", self.branch))
+            .or_else(|_| repo.find_reference(&format!("refs/heads/{}", self.branch)))?
             .peel_to_commit()?;
         if draft.id() == main.id()
             || repo.graph_descendant_of(draft.id(), main.id())?
@@ -828,7 +835,8 @@ impl GitRepository {
         let merged = repo.merge_trees(&base, &draft.tree()?, &main.tree()?, None)?;
         if merged.has_conflicts() {
             return Err(GitError::InvalidOperation(format!(
-                "草稿与远端 main 存在文件冲突: version={version}"
+                "草稿与远端目标分支 {} 存在文件冲突: version={version}",
+                self.branch
             )));
         }
         Ok(())
@@ -840,7 +848,7 @@ impl GitRepository {
         let branch_name = format!("refs/heads/{version}");
         let local = repo.find_reference(&branch_name)?.peel_to_commit()?;
         let remote = repo
-            .find_reference("refs/remotes/origin/main")?
+            .find_reference(&format!("refs/remotes/origin/{}", self.branch))?
             .peel_to_commit()?;
         let target = if use_remote || local.id() == remote.id() {
             remote.id()
@@ -886,7 +894,7 @@ impl GitRepository {
     pub fn initialize_deployed_from_main(&self) -> Result<(), GitError> {
         let repo = self.raw_repo();
         let commit_oid = repo
-            .find_reference("refs/heads/main")?
+            .find_reference(&format!("refs/heads/{}", self.branch))?
             .peel_to_commit()?
             .id();
         repo.reference(
@@ -894,6 +902,12 @@ impl GitRepository {
             commit_oid,
             true,
             "Initial remote main baseline",
+        )?;
+        repo.reference(
+            &format!("refs/station/branch-baselines/{}", self.branch),
+            commit_oid,
+            true,
+            "Initial target branch baseline",
         )?;
         self.checkout_deployed_commit(&commit_oid.to_string())
     }
@@ -987,7 +1001,7 @@ impl GitRepository {
 
     /// 推送 main；远端非快进时返回错误，不强制覆盖远端提交。
     pub fn push_main(&self) -> Result<(), GitError> {
-        self.push_branch("main")
+        self.push_branch(&self.branch)
     }
 
     /// 在指定 commit 上创建或校验 tag。若同名 tag 已指向其他 commit，拒绝覆盖。

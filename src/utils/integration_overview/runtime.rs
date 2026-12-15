@@ -137,7 +137,7 @@ fn summarize_sources(
 ) -> Result<Vec<IntegrationRuntimeItem>, AppError> {
     let mut items = match system {
         SystemKind::Wparse => summarize_wparse_sources(source_dir, meta_map)?,
-        SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
+        SystemKind::WfusionSec | SystemKind::WfusionOps => {
             summarize_wfusion_sources(source_dir, meta_map)?
         }
     };

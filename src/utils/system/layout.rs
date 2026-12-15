@@ -38,7 +38,7 @@ pub enum SystemKind {
     )]
     WfusionSec,
     /// WFusion 运营指标规则工作区。
-    WfusionMetrics,
+    WfusionOps,
 }
 
 /// 双仓库中的顶层区域。
@@ -93,7 +93,7 @@ impl SystemProjectLayout {
 impl SystemKind {
     /// 判断工作区是否使用 WFusion 运行时和规则语法。
     pub const fn is_wfusion(self) -> bool {
-        matches!(self, Self::WfusionSec | Self::WfusionMetrics)
+        matches!(self, Self::WfusionSec | Self::WfusionOps)
     }
 
     /// 返回系统运行时的稳定标识。
@@ -109,7 +109,7 @@ impl SystemKind {
     pub const fn canonical(self) -> Self {
         match self {
             Self::WfusionSec => Self::WfusionSec,
-            Self::WfusionMetrics => Self::WfusionMetrics,
+            Self::WfusionOps => Self::WfusionOps,
             Self::Wparse => Self::Wparse,
         }
     }
@@ -120,7 +120,7 @@ impl AsRef<str> for SystemKind {
         match self {
             Self::Wparse => "wparse",
             Self::WfusionSec => "wfusion-sec",
-            Self::WfusionMetrics => "wfusion-metrics",
+            Self::WfusionOps => "wfusion-ops",
         }
     }
 }
@@ -137,7 +137,7 @@ pub fn repo_name(system: SystemKind, area: ProjectArea) -> &'static str {
         (SystemKind::Wparse, ProjectArea::Models) => "wparse-models",
         (SystemKind::Wparse, ProjectArea::Infra) => "wparse-infra",
         (SystemKind::WfusionSec, _) => "wfusion-sec",
-        (SystemKind::WfusionMetrics, _) => "wfusion-ops",
+        (SystemKind::WfusionOps, _) => "wfusion-ops",
     }
 }
 
@@ -162,7 +162,7 @@ pub fn all_system_layouts() -> Vec<SystemProjectLayout> {
     [
         SystemKind::Wparse,
         SystemKind::WfusionSec,
-        SystemKind::WfusionMetrics,
+        SystemKind::WfusionOps,
     ]
     .into_iter()
     .map(layout_for_system)

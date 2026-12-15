@@ -22,7 +22,7 @@ pub fn load_integration_rule_overview_from_layout(
 ) -> Result<IntegrationRuleOverview, AppError> {
     match system {
         SystemKind::Wparse => load_wparse_rule_overview_from_layout(layout),
-        SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
+        SystemKind::WfusionSec | SystemKind::WfusionOps => {
             load_wfusion_rule_overview_from_layout(system, layout)
         }
     }

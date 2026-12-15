@@ -77,7 +77,7 @@ pub fn analyse_generator_result(
     let generated_re = match system {
         SystemKind::Wparse => Regex::new(r"generated\s*=\s*(\d+)").unwrap(),
         // 发送日志同时包含 Generated / Sent 时，只统计实际发送条数。
-        SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
+        SystemKind::WfusionSec | SystemKind::WfusionOps => {
             let sent = Regex::new(r"(?i)sent\s+(\d+)\s+events").unwrap();
             if sent.is_match(&content) {
                 sent
@@ -120,13 +120,13 @@ pub fn analyse_runtime_output(
         SystemKind::Wparse => {
             collect_output_checks(project_dir).map_err(|err| StageError::new(err.to_string()))?
         }
-        SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
+        SystemKind::WfusionSec | SystemKind::WfusionOps => {
             collect_wfusion_output_checks(project_dir)?
         }
     };
     let success_output_path = match system {
         SystemKind::Wparse => project_dir.join("data/out_dat/all.json"),
-        SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
+        SystemKind::WfusionSec | SystemKind::WfusionOps => {
             resolve_wfusion_success_output_path(project_dir)
         }
     };
@@ -215,7 +215,7 @@ pub fn analyse_runtime_output(
                 .all(|item| item.is_empty)
                 && metrics.output_count >= expected_success
         }
-        SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
+        SystemKind::WfusionSec | SystemKind::WfusionOps => {
             output_checks
                 .iter()
                 .filter(|item| item.affects_pass)
@@ -455,14 +455,14 @@ fn resolve_wfusion_success_output_path(project_dir: &Path) -> std::path::PathBuf
 fn daemon_name(system: SystemKind) -> &'static str {
     match system {
         SystemKind::Wparse => "wparse",
-        SystemKind::WfusionSec | SystemKind::WfusionMetrics => "wfusion",
+        SystemKind::WfusionSec | SystemKind::WfusionOps => "wfusion",
     }
 }
 
 fn generator_name(system: SystemKind) -> &'static str {
     match system {
         SystemKind::Wparse => "wpgen",
-        SystemKind::WfusionSec | SystemKind::WfusionMetrics => "wfgen",
+        SystemKind::WfusionSec | SystemKind::WfusionOps => "wfgen",
     }
 }
 

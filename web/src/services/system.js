@@ -1,7 +1,7 @@
 export const DEFAULT_SYSTEM = 'wparse';
 export const SHARED_SYSTEM = DEFAULT_SYSTEM;
 export const SYSTEM_STORAGE_KEY = 'warpstation_current_system';
-export const AVAILABLE_SYSTEMS = Object.freeze(['wparse', 'wfusion-sec', 'wfusion-metrics']);
+export const AVAILABLE_SYSTEMS = Object.freeze(['wparse', 'wfusion-sec', 'wfusion-ops']);
 
 let currentSystem = DEFAULT_SYSTEM;
 const systemListeners = new Set();

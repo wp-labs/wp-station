@@ -308,7 +308,7 @@ function SystemReleasePage() {
   // 页面只读取发布记录；远端同步由后台任务或用户主动操作触发。
   useEffect(() => {
     loadReleases();
-    Promise.all(['wparse', 'wfusion-sec', 'wfusion-metrics'].map(fetchGitSyncStatus))
+    Promise.all(['wparse', 'wfusion-sec', 'wfusion-ops'].map(fetchGitSyncStatus))
       .then((groups) => setGitInitError(groups.some(
         (states) => states.some((state) => state.status === 'FAILED'),
       ) ? 'systemRelease.gitRepositoryUnavailable' : ''))

@@ -35,7 +35,7 @@ pub fn load_debug_examples(system: SystemKind) -> Result<Vec<DebugExample>, AppE
     let models_root = layout_for_system(system).models_root.join(DIR_MODELS);
     match system {
         SystemKind::Wparse => load_wparse_examples(&models_root),
-        SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
+        SystemKind::WfusionSec | SystemKind::WfusionOps => {
             load_wfusion_examples(&models_root, system)
         }
     }

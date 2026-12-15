@@ -17,7 +17,7 @@ use self::defaults::{
     default_idle_timeout, default_max_connections, default_max_retries_admin_api,
     default_min_connections, default_poll_interval, default_poll_timeout, default_ssl_mode,
 };
-use crate::utils::{SystemKind, layout_for_system};
+use crate::utils::{ProjectArea, SystemKind, layout_for_system};
 
 pub(crate) use self::defaults::default_data_collect_url;
 
@@ -205,13 +205,29 @@ impl DatabaseConf {
 #[derive(Debug, Deserialize, Clone, Default)]
 pub struct GitConf {
     #[serde(default)]
-    pub wparse_infra_url: String,
+    pub wp_infra_url: String,
     #[serde(default)]
-    pub wparse_models_url: String,
+    pub wp_models_url: String,
     #[serde(default)]
-    pub wfusion_sec_url: String,
+    pub wf_sec_url: String,
     #[serde(default)]
-    pub wfusion_metrics_url: String,
+    pub wf_ops_url: String,
+    #[serde(default, rename = "wparse_infra_url")]
+    pub legacy_wp_infra_url: String,
+    #[serde(default, rename = "wparse_models_url")]
+    pub legacy_wp_models_url: String,
+    #[serde(default, rename = "wfusion_sec_url")]
+    pub legacy_wf_sec_url: String,
+    #[serde(default, rename = "wfusion_ops_url")]
+    pub legacy_wf_ops_url: String,
+    #[serde(default)]
+    pub wp_models_branch: String,
+    #[serde(default)]
+    pub wp_infra_branch: String,
+    #[serde(default)]
+    pub wf_sec_branch: String,
+    #[serde(default)]
+    pub wf_ops_branch: String,
     #[serde(default)]
     pub username: String,
     #[serde(default)]
@@ -370,10 +386,55 @@ impl Setting {
     pub fn git_remote_url(&self, system: SystemKind, area: crate::utils::ProjectArea) -> &str {
         use crate::utils::ProjectArea;
         match (system, area) {
-            (SystemKind::Wparse, ProjectArea::Infra) => &self.git.wparse_infra_url,
-            (SystemKind::Wparse, ProjectArea::Models) => &self.git.wparse_models_url,
-            (SystemKind::WfusionSec, _) => &self.git.wfusion_sec_url,
-            (SystemKind::WfusionMetrics, _) => &self.git.wfusion_metrics_url,
+            (SystemKind::Wparse, ProjectArea::Infra)
+                if !self.git.legacy_wp_infra_url.is_empty() =>
+            {
+                &self.git.legacy_wp_infra_url
+            }
+            (SystemKind::Wparse, ProjectArea::Models)
+                if !self.git.legacy_wp_models_url.is_empty() =>
+            {
+                &self.git.legacy_wp_models_url
+            }
+            (SystemKind::WfusionSec, _) if !self.git.legacy_wf_sec_url.is_empty() => {
+                &self.git.legacy_wf_sec_url
+            }
+            (SystemKind::WfusionOps, _) if !self.git.legacy_wf_ops_url.is_empty() => {
+                &self.git.legacy_wf_ops_url
+            }
+            (SystemKind::Wparse, ProjectArea::Infra) => &self.git.wp_infra_url,
+            (SystemKind::Wparse, ProjectArea::Models) => &self.git.wp_models_url,
+            (SystemKind::WfusionSec, _) => &self.git.wf_sec_url,
+            (SystemKind::WfusionOps, _) => &self.git.wf_ops_url,
+        }
+    }
+
+    pub fn git_target_branch(&self, system: SystemKind) -> &str {
+        self.git_target_branch_for_area(system, ProjectArea::Models)
+    }
+
+    pub fn git_target_branch_for_area(&self, system: SystemKind, area: ProjectArea) -> &str {
+        let configured = match system {
+            SystemKind::Wparse => match area {
+                ProjectArea::Models => &self.git.wp_models_branch,
+                ProjectArea::Infra => &self.git.wp_infra_branch,
+            },
+            SystemKind::WfusionSec => &self.git.wf_sec_branch,
+            SystemKind::WfusionOps => &self.git.wf_ops_branch,
+        };
+        if configured.is_empty() {
+            "main"
+        } else {
+            configured
+        }
+    }
+
+    pub fn git_baseline_version(&self, system: SystemKind) -> String {
+        let branch = self.git_target_branch(system);
+        if branch == "main" {
+            "v1.0.0".to_string()
+        } else {
+            format!("v1.0.0-{branch}")
         }
     }
 }

@@ -77,7 +77,6 @@ pub async fn promote_local_deployed_worktree(
 ) -> Result<(), AppError> {
     let _workspace_lock = lock_workspace_git(system).await?;
     let setting = Setting::load();
-    let client = build_git_client(&setting)?;
     let layout = layout_for_system(system).as_repo_layout();
     for target in find_release_git_targets(release_id).await? {
         if target.phase != "TAG_PUSHED" {
@@ -91,6 +90,15 @@ pub async fn promote_local_deployed_worktree(
             "wparse-infra" => &layout.infra_root,
             _ => continue,
         };
+        let client = build_git_client_for_area(
+            &setting,
+            system,
+            if target.repo == "wparse-infra" {
+                ProjectArea::Infra
+            } else {
+                ProjectArea::Models
+            },
+        )?;
         let repo = client.open(path).map_err(AppError::git)?;
         if repo
             .status()
@@ -112,7 +120,7 @@ pub async fn promote_local_deployed_worktree(
 
 static WPARSE_GIT_LOCK: Mutex<()> = Mutex::const_new(());
 static WFUSION_SEC_GIT_LOCK: Mutex<()> = Mutex::const_new(());
-static WFUSION_METRICS_GIT_LOCK: Mutex<()> = Mutex::const_new(());
+static WFUSION_OPS_GIT_LOCK: Mutex<()> = Mutex::const_new(());
 static NEXT_GIT_LOCK_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 const GIT_LOCK_LEASE_SECONDS: i64 = 180;
 const GIT_LOCK_RENEW_SECONDS: u64 = 45;
@@ -151,7 +159,7 @@ pub(crate) async fn lock_workspace_git(
     let local_guard = match system {
         SystemKind::Wparse => WPARSE_GIT_LOCK.lock().await,
         SystemKind::WfusionSec => WFUSION_SEC_GIT_LOCK.lock().await,
-        SystemKind::WfusionMetrics => WFUSION_METRICS_GIT_LOCK.lock().await,
+        SystemKind::WfusionOps => WFUSION_OPS_GIT_LOCK.lock().await,
     };
     let now_nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -211,11 +219,75 @@ pub(crate) async fn lock_workspace_git(
 }
 
 /// 构造通用 Git 客户端；凭据只参与 Git transport，不调用托管平台 API。
-pub(crate) fn build_git_client(setting: &Setting) -> Result<GitClient, AppError> {
+pub(crate) fn build_git_client(
+    setting: &Setting,
+    system: SystemKind,
+) -> Result<GitClient, AppError> {
+    build_git_client_for_area(setting, system, ProjectArea::Models)
+}
+
+pub(crate) fn build_git_client_for_area(
+    setting: &Setting,
+    system: SystemKind,
+    area: ProjectArea,
+) -> Result<GitClient, AppError> {
+    let configured = match system {
+        SystemKind::Wparse => match area {
+            ProjectArea::Models => &setting.git.wp_models_branch,
+            ProjectArea::Infra => &setting.git.wp_infra_branch,
+        },
+        SystemKind::WfusionSec => &setting.git.wf_sec_branch,
+        SystemKind::WfusionOps => &setting.git.wf_ops_branch,
+    };
+    if !configured.is_empty()
+        && (configured == "main"
+            || !configured.starts_with(|c: char| c.is_ascii_alphabetic())
+            || !configured
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-'))
+    {
+        return Err(AppError::validation(format!(
+            "Git 目标分支配置无效: system={}；请使用字母开头且仅包含字母、数字、短横线的名称，main 请留空",
+            system.as_ref()
+        )));
+    }
     let git_config = GitConfig::new(setting.git.username.clone(), setting.git.password.clone())
-        .with_branch("main".to_string());
+        .with_branch(setting.git_target_branch_for_area(system, area).to_string());
 
     Ok(GitClient::new(git_config))
+}
+
+pub(crate) fn build_git_client_for_version(
+    setting: &Setting,
+    system: SystemKind,
+    version: &str,
+) -> Result<GitClient, AppError> {
+    let mut client = build_git_client(setting, system)?;
+    let branch = version
+        .strip_prefix('v')
+        .unwrap_or(version)
+        .split_once('-')
+        .map_or("main", |(_, branch)| branch);
+    if branch != client.branch() {
+        client = GitClient::new(
+            GitConfig::new(setting.git.username.clone(), setting.git.password.clone())
+                .with_branch(branch.to_string()),
+        );
+    }
+    Ok(client)
+}
+
+pub(crate) fn build_git_client_for_version_area(
+    setting: &Setting,
+    system: SystemKind,
+    area: ProjectArea,
+    version: &str,
+) -> Result<GitClient, AppError> {
+    if system == SystemKind::Wparse && area == ProjectArea::Infra {
+        build_git_client_for_area(setting, system, area)
+    } else {
+        build_git_client_for_version(setting, system, version)
+    }
 }
 
 /// 根据发布分组返回对应的本地仓库目录。
@@ -260,7 +332,7 @@ pub async fn sync_to_git(
 
     let setting = Setting::load();
     let layout = layout_for_system(system).as_repo_layout();
-    let git_client = build_git_client(&setting)?;
+    let git_client = build_git_client_for_area(&setting, system, area_from_group(group))?;
     let project_path = repo_path_for_group(&layout, group);
     let draft = match find_latest_draft_release(system).await? {
         Some(draft) => draft,

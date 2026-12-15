@@ -161,7 +161,7 @@ pub(super) async fn stage_preflight_check(
                 }
             }
         }
-        crate::utils::SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
+        crate::utils::SystemKind::WfusionSec | SystemKind::WfusionOps => {
             log_lines.push(format!("\n检查 TCP 端口 {}", WFUSION_RUNTIME_TCP_PORT));
             match sandbox::ensure_tcp_port_available(WFUSION_RUNTIME_TCP_PORT) {
                 Ok(_) => {
@@ -231,7 +231,7 @@ pub(super) async fn stage_preflight_check(
                 .await;
             }
         }
-        crate::utils::SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
+        crate::utils::SystemKind::WfusionSec | SystemKind::WfusionOps => {
             log_lines.push("\n检查 wfadm 命令".to_string());
             match sandbox::command_version_output("wfadm").await {
                 Ok(version) => {
@@ -300,7 +300,7 @@ pub(super) async fn stage_preflight_check(
                 }
             }
         }
-        crate::utils::SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
+        crate::utils::SystemKind::WfusionSec | SystemKind::WfusionOps => {
             log_lines.push("\n执行 wfadm check".to_string());
             match sandbox::run_wfadm_check(&workspace.project_dir).await {
                 Ok(output) => {
@@ -374,7 +374,7 @@ pub(super) async fn stage_start_daemon(
     let port_check = match system {
         crate::utils::SystemKind::Wparse => sandbox::ensure_udp_port_available(RUNTIME_UDP_PORT)
             .map_err(|err| (RUNTIME_UDP_PORT.to_string(), "UDP", err)),
-        crate::utils::SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
+        crate::utils::SystemKind::WfusionSec | SystemKind::WfusionOps => {
             sandbox::ensure_tcp_port_available(WFUSION_RUNTIME_TCP_PORT)
                 .map_err(|err| (WFUSION_RUNTIME_TCP_PORT.to_string(), "TCP", err))
         }
@@ -494,7 +494,7 @@ pub(super) async fn stage_run_wpgen(
             count,
             output.command_lines.join("\n")
         ),
-        crate::utils::SystemKind::WfusionSec | SystemKind::WfusionMetrics => format!(
+        crate::utils::SystemKind::WfusionSec | SystemKind::WfusionOps => format!(
             "wfgen 已执行{}个场景，发送{}条消息；详情见阶段日志。",
             output.scenario_count, count
         ),
@@ -566,7 +566,7 @@ pub(super) async fn stage_analyse_runtime_output(
                 "已等待{}ms 收集输出并关闭wparse；已模拟{}条消息，成功输出{}条。",
                 wait_ms, expected_success, analysis.metrics.output_count
             ),
-            crate::utils::SystemKind::WfusionSec | SystemKind::WfusionMetrics => format!(
+            crate::utils::SystemKind::WfusionSec | SystemKind::WfusionOps => format!(
                 "已等待{}ms 收集输出并关闭wfusion；已发送{}条消息，业务输出{}条。",
                 wait_ms, expected_success, analysis.metrics.output_count
             ),

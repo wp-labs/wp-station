@@ -84,7 +84,7 @@ pub async fn create_release_logic(
     async {
         let release = ensure_single_draft_release(system).await?;
         let setting = crate::server::Setting::load();
-        let git_client = crate::server::sync::build_git_client(&setting)?;
+        let git_client = crate::server::sync::build_git_client(&setting, system)?;
         crate::server::sync::activate_release_branch(&git_client, system, &release.version).await?;
         Ok::<_, AppError>(CreateReleaseResponse {
             id: release.id,

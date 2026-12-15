@@ -6,14 +6,14 @@ use std::path::Path;
 
 use wp_git::{GitClient, LocalRepository};
 
-use crate::constants::{git::REPO_BASELINE_TAG, release::GROUP_DRAFT};
+use crate::constants::release::GROUP_DRAFT;
 use crate::db::{
     Release, ReleaseGroup, find_latest_successful_release_by_group,
     find_previous_successful_release_by_group, find_release_by_id, find_release_git_targets,
 };
 use crate::error::AppError;
-use crate::server::{Setting, sync::build_git_client};
-use crate::utils::{SystemKind, layout_for_system};
+use crate::server::{Setting, sync::build_git_client_for_version_area};
+use crate::utils::{ProjectArea, SystemKind, layout_for_system};
 
 use super::stage::parse_release_status;
 use super::{
@@ -69,18 +69,28 @@ pub async fn get_release_diff_logic(
     if release.release_group == GROUP_DRAFT {
         let system = release_system(&release)?;
         let layout = layout_for_system(system);
-        let client = build_git_client(&Setting::load())?;
         let paths = if system.is_wfusion() {
             vec![("models", layout.models_root)]
         } else {
             vec![("models", layout.models_root), ("infra", layout.infra_root)]
         };
         for (area, path) in paths {
+            let project_area = if area == "infra" {
+                ProjectArea::Infra
+            } else {
+                ProjectArea::Models
+            };
+            let client = build_git_client_for_version_area(
+                &Setting::load(),
+                system,
+                project_area,
+                &release.version,
+            )?;
             let repo = open_release_repo(&client, &path)?;
             if let Err(error) = repo.raw_repo().check_version_branch_merge(&release.version) {
                 match &error {
                     wp_git::GitError::InvalidOperation(reason)
-                        if reason.starts_with("草稿与远端 main 存在文件冲突") =>
+                        if reason.starts_with("草稿与远端目标分支 ") =>
                     {
                         conflicts.push(area.to_string());
                     }
@@ -189,7 +199,15 @@ async fn collect_release_diff_for_group(
     let parsed_group = ReleaseGroup::parse(release_group)?;
     let setting = Setting::load();
     let layout = layout_for_system(system).as_repo_layout();
-    let git_client = build_git_client(&setting)?;
+    let release_version = current_release
+        .map(|release| release.version.as_str())
+        .or(target_version)
+        .unwrap_or("v1.0.0");
+    let area = match parsed_group {
+        ReleaseGroup::Models => ProjectArea::Models,
+        ReleaseGroup::Infra => ProjectArea::Infra,
+    };
+    let git_client = build_git_client_for_version_area(&setting, system, area, release_version)?;
     let repo_targets = match parsed_group {
         ReleaseGroup::Models => vec![layout.models_root],
         ReleaseGroup::Infra => vec![layout.infra_root],
@@ -204,13 +222,19 @@ async fn collect_release_diff_for_group(
     let previous_version = previous_release
         .as_ref()
         .map(|rel| rel.version.clone())
-        .unwrap_or_else(|| REPO_BASELINE_TAG.to_string());
+        .unwrap_or_else(|| {
+            if git_client.branch() == "main" {
+                "v1.0.0".to_string()
+            } else {
+                format!("v1.0.0-{}", git_client.branch())
+            }
+        });
     let baseline_version = previous_version.as_str();
     let repo_alias = match (system, parsed_group) {
         (SystemKind::Wparse, ReleaseGroup::Models) => "wparse-models",
         (SystemKind::Wparse, ReleaseGroup::Infra) => "wparse-infra",
         (SystemKind::WfusionSec, _) => "wfusion-sec",
-        (SystemKind::WfusionMetrics, _) => "wfusion-ops",
+        (SystemKind::WfusionOps, _) => "wfusion-ops",
     };
     let previous_sha = if let Some(previous) = &previous_release {
         find_release_git_targets(previous.id)
@@ -242,12 +266,25 @@ async fn collect_release_diff_for_group(
         let repo = open_release_repo(&git_client, &project_path)?;
         // 新发布使用数据库记录的提交 SHA；旧发布没有 SHA 时才回退到 tag。
         let base_ref = if target_version.is_none() {
-            // 草稿始终以远端 main 为旧内容，本地候选分支为修改后内容。
-            Some("refs/remotes/origin/main".to_string())
+            // 草稿以远端目标分支为旧内容，本地候选分支为修改后内容。
+            Some(format!("refs/remotes/origin/{}", git_client.branch()))
         } else {
             previous_sha.clone().or_else(|| {
                 if previous_release.is_some() {
                     Some(format!("refs/tags/{baseline_version}"))
+                } else if repo
+                    .raw_repo()
+                    .raw_repo()
+                    .revparse_single(&format!(
+                        "refs/station/branch-baselines/{}",
+                        git_client.branch()
+                    ))
+                    .is_ok()
+                {
+                    Some(format!(
+                        "refs/station/branch-baselines/{}",
+                        git_client.branch()
+                    ))
                 } else if repo
                     .raw_repo()
                     .raw_repo()
@@ -278,7 +315,7 @@ async fn collect_release_diff_for_group(
                 "计算发布差异失败: release_group={}, baseline={}, target={}, repo={}, error={}",
                 release_group,
                 baseline_version,
-                target_version.unwrap_or("main HEAD"),
+                target_version.unwrap_or("draft HEAD"),
                 project_path.display(),
                 error
             ))
@@ -308,7 +345,7 @@ async fn collect_release_diff_for_group(
             title: crate::constants::release::group_title(parsed_group.as_ref()).to_string(),
             current_version: target_version.unwrap_or(GROUP_DRAFT).to_string(),
             previous_version: Some(if target_version.is_none() {
-                "远端 main".to_string()
+                format!("远端 {}", git_client.branch())
             } else {
                 previous_version
             }),

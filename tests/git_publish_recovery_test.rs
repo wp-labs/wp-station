@@ -147,27 +147,27 @@ async fn migration_lock_sync_state_and_two_repo_publish_retry() {
         .expect("second lease should release");
     let stale_owner = "station-test-stale-owner";
     assert!(
-        try_acquire_workspace_git_lock(SystemKind::WfusionMetrics, stale_owner, 1)
+        try_acquire_workspace_git_lock(SystemKind::WfusionOps, stale_owner, 1)
             .await
             .expect("stale lease should acquire")
     );
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     assert!(
-        try_acquire_workspace_git_lock(SystemKind::WfusionMetrics, owner_b, 30)
+        try_acquire_workspace_git_lock(SystemKind::WfusionOps, owner_b, 30)
             .await
             .expect("another process should take over an expired lease")
     );
     assert!(
-        !renew_workspace_git_lock(SystemKind::WfusionMetrics, stale_owner, 30)
+        !renew_workspace_git_lock(SystemKind::WfusionOps, stale_owner, 30)
             .await
             .expect("old owner should not renew a replaced lease")
     );
-    release_workspace_git_lock(SystemKind::WfusionMetrics, owner_b)
+    release_workspace_git_lock(SystemKind::WfusionOps, owner_b)
         .await
         .expect("replacement lease should release");
 
     record_workspace_git_sync_success(
-        SystemKind::WfusionMetrics,
+        SystemKind::WfusionOps,
         "wfusion-ops",
         "remote-main-sha",
         Some("v1.0.1"),
@@ -177,13 +177,13 @@ async fn migration_lock_sync_state_and_two_repo_publish_retry() {
     .await
     .expect("sync snapshot should persist");
     record_workspace_git_sync_failure(
-        SystemKind::WfusionMetrics,
+        SystemKind::WfusionOps,
         "wfusion-ops",
         "temporary fetch failure",
     )
     .await
     .expect("sync failure should persist");
-    let sync_states = find_workspace_git_sync_states(SystemKind::WfusionMetrics)
+    let sync_states = find_workspace_git_sync_states(SystemKind::WfusionOps)
         .await
         .expect("sync states should query");
     assert_eq!(sync_states[0].status, "FAILED");

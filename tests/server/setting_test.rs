@@ -1,4 +1,59 @@
+use wp_station::utils::SystemKind;
 use wp_station::{DatabaseConf, DatabaseKind, Setting};
+
+#[test]
+fn git_config_uses_new_names_and_workspace_branches() {
+    let git: wp_station::server::setting::GitConf = toml::from_str(
+        r#"
+wp_models_url = "https://example.test/wp-models"
+wp_infra_url = "https://example.test/wp-infra"
+wf_sec_url = "https://example.test/wf-sec"
+wf_ops_url = "https://example.test/wf-ops"
+wp_models_branch = "alpha"
+wp_infra_branch = "beta"
+wf_sec_branch = "beta"
+"#,
+    )
+    .unwrap();
+    let setting = Setting {
+        git,
+        ..Setting::default()
+    };
+    assert_eq!(setting.git_target_branch(SystemKind::Wparse), "alpha");
+    assert_eq!(
+        setting
+            .git_target_branch_for_area(SystemKind::Wparse, wp_station::utils::ProjectArea::Infra),
+        "beta"
+    );
+    assert_eq!(setting.git_target_branch(SystemKind::WfusionSec), "beta");
+    assert_eq!(setting.git_target_branch(SystemKind::WfusionOps), "main");
+    assert_eq!(
+        setting.git_baseline_version(SystemKind::Wparse),
+        "v1.0.0-alpha"
+    );
+}
+
+#[test]
+fn old_git_url_keys_remain_readable() {
+    let git: wp_station::server::setting::GitConf = toml::from_str(
+        "wparse_models_url = 'https://example.test/old'\nwfusion_ops_url = 'https://example.test/ops'",
+    ).unwrap();
+    let setting = Setting {
+        git,
+        ..Setting::default()
+    };
+    assert_eq!(
+        setting.git_remote_url(SystemKind::Wparse, wp_station::utils::ProjectArea::Models),
+        "https://example.test/old"
+    );
+    assert_eq!(
+        setting.git_remote_url(
+            SystemKind::WfusionOps,
+            wp_station::utils::ProjectArea::Models
+        ),
+        "https://example.test/ops"
+    );
+}
 
 #[test]
 fn test_database_conf_connection_string_helpers() {

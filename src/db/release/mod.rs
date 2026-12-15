@@ -32,6 +32,32 @@ use crate::utils::SystemKind;
 /// 发布记录实体模型。
 pub type Release = Model;
 
+fn active_branch_version_condition(system: SystemKind) -> Condition {
+    let setting = crate::server::Setting::load();
+    let branch = setting.git_target_branch(system);
+    let branch_condition = if branch == "main" {
+        Condition::all().add(Column::Version.not_like("%-%"))
+    } else {
+        Condition::all().add(Column::Version.ends_with(format!("-{branch}")))
+    };
+    Condition::any()
+        .add(Column::Version.not_like("v%"))
+        .add(branch_condition)
+}
+
+fn version_branch_condition(version: &str) -> Condition {
+    let suffix = version
+        .strip_prefix('v')
+        .unwrap_or(version)
+        .split_once('-')
+        .map(|(_, suffix)| suffix);
+    if let Some(branch) = suffix {
+        Condition::all().add(Column::Version.ends_with(format!("-{branch}")))
+    } else {
+        Condition::all().add(Column::Version.not_like("%-%"))
+    }
+}
+
 /// 发布状态枚举。
 #[derive(
     Debug,
@@ -136,6 +162,7 @@ pub async fn find_all_releases(
 
     if let Some(system) = system {
         condition = condition.add(Column::System.eq(system.as_ref()));
+        condition = condition.add(active_branch_version_condition(system));
     }
 
     let base_query = Entity::find().filter(condition);
@@ -179,7 +206,9 @@ pub async fn find_releases_by_system(system: SystemKind) -> DbResult<Vec<Release
         .into_tuple::<i32>()
         .all(db)
         .await?;
-    let mut query = Entity::find().filter(Column::System.eq(system.as_ref()));
+    let mut query = Entity::find()
+        .filter(Column::System.eq(system.as_ref()))
+        .filter(active_branch_version_condition(system));
     if !restore_target_ids.is_empty() {
         query = query.filter(Column::Id.is_not_in(restore_target_ids));
     }
@@ -216,6 +245,7 @@ pub async fn find_latest_draft_release(system: SystemKind) -> DbResult<Option<Re
     let release = Entity::find()
         .filter(Column::System.eq(system.as_ref()))
         .filter(Column::Status.eq(ReleaseStatus::WAIT.as_ref()))
+        .filter(active_branch_version_condition(system))
         .order_by_desc(Column::UpdatedAt)
         .order_by_desc(Column::CreatedAt)
         .one(db)
@@ -232,6 +262,7 @@ pub async fn archive_extra_draft_releases(system: SystemKind, keep_id: i32) -> D
     let drafts = Entity::find()
         .filter(Column::System.eq(system.as_ref()))
         .filter(Column::Status.eq(ReleaseStatus::WAIT.as_ref()))
+        .filter(active_branch_version_condition(system))
         .filter(Column::Id.ne(keep_id))
         .all(db)
         .await?;
@@ -444,6 +475,10 @@ async fn find_successful_release_by_group(
     };
     let mut query = Entity::find()
         .filter(Column::System.eq(system.as_ref()))
+        .filter(before.map_or_else(
+            || active_branch_version_condition(system),
+            |release| version_branch_condition(&release.version),
+        ))
         .filter(group_condition)
         .filter(Column::Status.is_in([
             ReleaseStatus::PASS.as_ref(),

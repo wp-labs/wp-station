@@ -122,7 +122,7 @@ pub async fn spawn_daemon(
     apply_project_git_credentials(&mut cmd);
     let command_line = match system {
         SystemKind::Wparse => format!("{} daemon", binary.display()),
-        SystemKind::WfusionSec | SystemKind::WfusionMetrics => format!(
+        SystemKind::WfusionSec | SystemKind::WfusionOps => format!(
             "{} daemon -c conf/wfusion.toml --overlay {}",
             binary.display(),
             wfusion_source_overlay_path(project_dir).display()
@@ -189,7 +189,7 @@ pub async fn run_generator(
             )
             .await
         }
-        SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
+        SystemKind::WfusionSec | SystemKind::WfusionOps => {
             let scenarios = select_wfusion_scenarios(project_dir, sample_count)?;
             run_generator_wfusion(
                 &binary,
@@ -693,7 +693,7 @@ async fn read_file_contains(path: &Path, needle: &str) -> Result<bool, AppError>
 pub fn daemon_command(system: SystemKind) -> &'static str {
     match system {
         SystemKind::Wparse => "wparse",
-        SystemKind::WfusionSec | SystemKind::WfusionMetrics => "wfusion",
+        SystemKind::WfusionSec | SystemKind::WfusionOps => "wfusion",
     }
 }
 
@@ -701,7 +701,7 @@ pub fn daemon_command(system: SystemKind) -> &'static str {
 pub fn generator_command(system: SystemKind) -> &'static str {
     match system {
         SystemKind::Wparse => "wpgen",
-        SystemKind::WfusionSec | SystemKind::WfusionMetrics => "wfgen",
+        SystemKind::WfusionSec | SystemKind::WfusionOps => "wfgen",
     }
 }
 
@@ -709,7 +709,7 @@ pub fn generator_command(system: SystemKind) -> &'static str {
 pub fn daemon_ready_marker(system: SystemKind) -> &'static str {
     match system {
         SystemKind::Wparse => "engine started",
-        SystemKind::WfusionSec | SystemKind::WfusionMetrics => "WarpFusion reactor started",
+        SystemKind::WfusionSec | SystemKind::WfusionOps => "WarpFusion reactor started",
     }
 }
 

@@ -33,7 +33,7 @@
 | 远端 Git / WarpParse 与 WFusion 设备 | Git 承接配置版本化；设备负责远端配置加载 |
 | 目标 PostgreSQL / Redis | 分别承接资产、Geo 查询数据和 IP / 域名情报集合 |
 
-> Station 提供 `wparse`、`wfusion-sec`、`wfusion-metrics` 三个隔离工作区。WParse 使用 `git_repos/wparse-models` 与 `git_repos/wparse-infra` 两个 Git 仓库；两个 WFusion 工作区各自使用包含 `conf/`、`connectors/`、`models/`、`topology/` 的单体仓库。Station 启动时只从配置的 Git 远端克隆或同步规则仓库；首次初始化无法连接远端时会报错，不会创建默认配置文件。
+> Station 提供 `wparse`、`wfusion-sec`、`wfusion-ops` 三个隔离工作区。WParse 使用 `git_repos/wparse-models` 与 `git_repos/wparse-infra` 两个 Git 仓库；两个 WFusion 工作区各自使用包含 `conf/`、`connectors/`、`models/`、`topology/` 的单体仓库。Station 启动时只从配置的 Git 远端克隆或同步规则仓库；首次初始化无法连接远端时会报错，不会创建默认配置文件。
 
 业务配置保存与知识库数据同步是两条独立链路：前者进入仓库和发布流程，后者更新 PostgreSQL 或 Redis 中的查询数据。
 
@@ -69,13 +69,19 @@ project_infra = "./project_infra"
 url = "sqlite://db/station.db"
 
 [git]
-wparse_infra_url = "http://127.0.0.1:3000/gitea/center-infra-alpha.git"
-wparse_models_url = "http://127.0.0.1:3000/gitea/wp-rules-center.git"
-wfusion_sec_url = "http://127.0.0.1:3000/gitea/wf-rules-sec.git"
-wfusion_metrics_url = "http://127.0.0.1:3000/gitea/wf-rules-ops.git"
+wp_infra_url = "http://127.0.0.1:3000/gitea/center-infra-alpha.git"
+wp_models_url = "http://127.0.0.1:3000/gitea/wp-rules-center.git"
+wf_sec_url = "http://127.0.0.1:3000/gitea/wf-rules-sec.git"
+wf_ops_url = "http://127.0.0.1:3000/gitea/wf-rules-ops.git"
+# wp_models_branch = "alpha"
+# wp_infra_branch = "alpha"
+# wf_sec_branch = "alpha"
+# wf_ops_branch = "alpha"
 ```
 
 本地 Git 仓库默认位于当前工作目录的 `git_repos/`。常规配置支持环境变量覆盖，例如 `WP_STATION__WEB__PORT=8082`。知识库同步的数据库、Redis、Doris 地址及凭据只由部署环境变量注入，不写入 `config/config.toml`，也不在页面编辑。
+
+`wp_models_branch` 作用于 WParse 规则仓库，`wp_infra_branch` 作用于设施仓库，`wf_sec_branch`、`wf_ops_branch` 分别作用于两个 WFusion 工作区。每个仓库留空时使用远端 `main`；例如只配置 `wp_models_branch = "alpha"`，规则仓库使用 `alpha`、设施仓库使用 `main`。WParse 的 Station 版本号后缀由规则仓库分支决定，两个仓库发布时使用同一个版本 tag。目标分支必须事先存在，名称须以字母开头且只含字母、数字和短横线；使用 `main` 时不要显式填写。原有四个 URL 配置名仍可读取，但建议迁移到上述新名称。切换目标分支前应先保存本地未提交的配置，旧分支发布记录与版本引用会保留。
 
 Docker 部署时工作目录是 `/app`，需把 `/app/git_repos` 挂载到可持久化且 `appuser` 可写的目录。数据库与仓库目录必须一起保留；若容器重建后只保留数据库，发布记录仍在，但详情 diff 无法读取已丢失的本地 Git 仓库。
 

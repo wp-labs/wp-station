@@ -109,7 +109,7 @@ async fn test_release_detail_rejects_other_system() {
     for suffix in ["", "/diff"] {
         let request = test::TestRequest::get()
             .uri(&format!(
-                "/api/releases/{}{}?system=wfusion-metrics",
+                "/api/releases/{}{}?system=wfusion-ops",
                 id, suffix
             ))
             .to_request();

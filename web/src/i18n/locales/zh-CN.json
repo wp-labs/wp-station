@@ -332,7 +332,7 @@
       "wparse": "wparse",
       "wfusion": "wfusion sec",
       "wfusion-sec": "wfusion sec",
-      "wfusion-metrics": "wfusion ops"
+      "wfusion-ops": "wfusion ops"
     }
   },
   "integrationOverview": {

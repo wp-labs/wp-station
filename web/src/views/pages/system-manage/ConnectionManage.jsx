@@ -517,7 +517,7 @@ function ConnectionManage() {
               value={formValues.system}
               style={{ width: '100%' }}
               onChange={(system) => setFormValues({ ...formValues, system })}
-              options={['wparse', 'wfusion-sec', 'wfusion-metrics'].map((system) => ({
+              options={['wparse', 'wfusion-sec', 'wfusion-ops'].map((system) => ({
                 value: system,
                 label: t(`navigation.system.${system}`),
               }))}

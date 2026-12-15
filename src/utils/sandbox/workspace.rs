@@ -265,7 +265,7 @@ impl SandboxOverrideSpec {
 fn apply_sandbox_runtime_overrides(project_dir: &Path, system: SystemKind) -> Result<(), AppError> {
     let specs = match system {
         SystemKind::Wparse => &WPARSE_SANDBOX_OVERRIDE_SPECS[..],
-        SystemKind::WfusionSec | SystemKind::WfusionMetrics => &WFUSION_SANDBOX_OVERRIDE_SPECS[..],
+        SystemKind::WfusionSec | SystemKind::WfusionOps => &WFUSION_SANDBOX_OVERRIDE_SPECS[..],
     };
     for spec in specs {
         spec.apply(project_dir)?;
@@ -861,7 +861,7 @@ pub(crate) fn sandbox_runtime_override_log_lines(
 ) -> Vec<String> {
     let specs = match system {
         SystemKind::Wparse => &WPARSE_SANDBOX_OVERRIDE_SPECS[..],
-        SystemKind::WfusionSec | SystemKind::WfusionMetrics => &WFUSION_SANDBOX_OVERRIDE_SPECS[..],
+        SystemKind::WfusionSec | SystemKind::WfusionOps => &WFUSION_SANDBOX_OVERRIDE_SPECS[..],
     };
     let mut lines: Vec<String> = specs
         .iter()

@@ -34,7 +34,7 @@ fn configured_repositories(setting: &Setting) -> Vec<RepoSpec> {
     for system in [
         SystemKind::Wparse,
         SystemKind::WfusionSec,
-        SystemKind::WfusionMetrics,
+        SystemKind::WfusionOps,
     ] {
         let layout = layout_for_system(system).as_repo_layout();
         if system == SystemKind::Wparse {
@@ -69,26 +69,65 @@ pub async fn init_git_repositories() -> Result<(), AppError> {
     ensure_project_repositories().await
 }
 
-/// 按配置的四个 Git URL 克隆或拉取仓库；第一次切换远端时以新远端 main 为准。
+/// 按配置的四个 Git URL 克隆或拉取仓库；以各工作区配置的目标分支为准。
 pub async fn ensure_project_repositories() -> Result<(), AppError> {
     let setting = Setting::load();
-    let client = super::build_git_client(&setting)?;
     let specs = configured_repositories(&setting);
     let repo_root = specs[0]
         .path
         .parent()
         .ok_or_else(|| AppError::git("本地仓库目录无效"))?;
-    let legacy_ops_path = repo_root.join("wfusion-metrics");
-    let ops_path = repo_root.join("wfusion-ops");
-    if legacy_ops_path.exists() && !ops_path.exists() {
-        std::fs::rename(&legacy_ops_path, &ops_path).map_err(AppError::internal)?;
-        tracing::info!("已迁移本地 WFusion Ops 仓库目录: wfusion-metrics -> wfusion-ops");
-    }
     // 崩溃或手动创建的空 git_repos 目录仍应执行首次初始化。
     let first_initialization =
         !repo_root.exists() || specs.iter().all(|spec| !has_git_metadata(&spec.path));
+    // 先验证已有仓库的目标分支，避免 WParse 双仓库切换到新分支时只更新其中一个。
+    for spec in &specs {
+        if !has_git_metadata(&spec.path) {
+            continue;
+        }
+        let client = super::build_git_client_for_area(&setting, spec.system, spec.area)?;
+        let repo = client.open(&spec.path).map_err(AppError::git)?;
+        if repo
+            .raw_repo()
+            .raw_repo()
+            .config()
+            .and_then(|config| config.get_string("station.targetBranch"))
+            .unwrap_or_else(|_| "main".to_string())
+            == client.branch()
+        {
+            continue;
+        }
+        if repo
+            .raw_repo()
+            .raw_repo()
+            .find_remote("origin")
+            .ok()
+            .and_then(|remote| remote.url().ok().map(str::to_string))
+            .as_deref()
+            != Some(spec.url.as_str())
+        {
+            continue;
+        }
+        repo.raw_repo()
+            .fetch_all()
+            .map_err(|error| remote_repository_access_error(spec, "预检目标分支", error))?;
+        if repo
+            .raw_repo()
+            .raw_repo()
+            .find_reference(&format!("refs/remotes/origin/{}", client.branch()))
+            .is_err()
+        {
+            return Err(AppError::validation(format!(
+                "目标 Git 分支不存在: system={}, area={}, branch={}",
+                spec.system.as_ref(),
+                spec.area.as_ref(),
+                client.branch()
+            )));
+        }
+    }
     for spec in &specs {
         let _workspace_lock = super::lock_workspace_git(spec.system).await?;
+        let client = super::build_git_client_for_area(&setting, spec.system, spec.area)?;
         if let Err(error) = ensure_single_repository(&client, spec).await {
             if first_initialization {
                 let _ = std::fs::remove_dir_all(repo_root);
@@ -97,7 +136,7 @@ pub async fn ensure_project_repositories() -> Result<(), AppError> {
         }
     }
     if first_initialization {
-        if let Err(error) = reset_release_history_and_seed_baseline(&client, &specs).await {
+        if let Err(error) = reset_release_history_and_seed_baseline(&setting, &specs).await {
             let _ = std::fs::remove_dir_all(repo_root);
             return Err(error);
         }
@@ -108,6 +147,7 @@ pub async fn ensure_project_repositories() -> Result<(), AppError> {
     for layout in all_system_layouts() {
         let _workspace_lock = super::lock_workspace_git(layout.system).await?;
         if let Some(draft) = find_latest_draft_release(layout.system).await? {
+            let client = super::build_git_client(&setting, layout.system)?;
             activate_release_branch(&client, layout.system, &draft.version).await?;
         }
     }
@@ -115,7 +155,7 @@ pub async fn ensure_project_repositories() -> Result<(), AppError> {
 }
 
 async fn reset_release_history_and_seed_baseline(
-    client: &GitClient,
+    setting: &Setting,
     specs: &[RepoSpec],
 ) -> Result<(), AppError> {
     let now = Utc::now();
@@ -139,7 +179,7 @@ async fn reset_release_history_and_seed_baseline(
     for (baseline_id, system) in [
         SystemKind::Wparse,
         SystemKind::WfusionSec,
-        SystemKind::WfusionMetrics,
+        SystemKind::WfusionOps,
     ]
     .into_iter()
     .enumerate()
@@ -148,7 +188,7 @@ async fn reset_release_history_and_seed_baseline(
         release::Entity::insert(release::ActiveModel {
             id: Set(baseline_id),
             system: Set(system.as_ref().to_string()),
-            version: Set("v1.0.0".to_string()),
+            version: Set(setting.git_baseline_version(system)),
             release_group: Set("all".to_string()),
             status: Set("PASS".to_string()),
             pipeline: Set(Some("__station_baseline__".to_string())),
@@ -161,11 +201,12 @@ async fn reset_release_history_and_seed_baseline(
         .await
         .map_err(AppError::internal)?;
         for spec in specs.iter().filter(|spec| spec.system == system) {
+            let client = super::build_git_client_for_area(setting, system, spec.area)?;
             let repo = client.open(&spec.path).map_err(AppError::git)?;
             let sha = repo
                 .raw_repo()
                 .raw_repo()
-                .revparse_single("refs/heads/main")
+                .revparse_single(&format!("refs/heads/{}", client.branch()))
                 .map_err(AppError::git)?
                 .id()
                 .to_string();
@@ -173,7 +214,7 @@ async fn reset_release_history_and_seed_baseline(
                 release_id: Set(baseline_id),
                 system: Set(system.as_ref().to_string()),
                 repo: Set(release_target_alias(system, spec.area).to_string()),
-                version: Set("v1.0.0".to_string()),
+                version: Set(setting.git_baseline_version(system)),
                 phase: Set("BASELINE".to_string()),
                 base_main_sha: Set(Some(sha.clone())),
                 branch_sha: Set(Some(sha.clone())),
@@ -203,7 +244,7 @@ async fn reset_release_history_and_seed_baseline(
             .map_err(AppError::internal)?;
     }
     transaction.commit().await.map_err(AppError::internal)?;
-    info!("四个远端仓库初始化成功，已清空旧发布记录并建立隐藏的 v1.0.0 基线");
+    info!("四个远端仓库初始化成功，已清空旧发布记录并按目标分支建立隐藏基线");
     Ok(())
 }
 
@@ -222,12 +263,13 @@ pub async fn reconcile_release_workspace(system: SystemKind) -> Result<Option<St
     }
     let _workspace_lock = super::lock_workspace_git(system).await?;
     let setting = Setting::load();
-    let client = super::build_git_client(&setting)?;
+    let client = super::build_git_client(&setting, system)?;
     let specs = configured_repositories(&setting)
         .into_iter()
         .filter(|spec| spec.system == system)
         .collect::<Vec<_>>();
     for spec in &specs {
+        let client = super::build_git_client_for_area(&setting, system, spec.area)?;
         ensure_single_repository(&client, spec).await?;
     }
 
@@ -247,12 +289,13 @@ pub async fn reconcile_release_workspace(system: SystemKind) -> Result<Option<St
     if let Some(draft) = draft {
         // 先检查整个工作区，再更新任何一个仓库的草稿分支，避免双仓库只更新一半。
         for spec in &specs {
+            let client = super::build_git_client_for_area(&setting, system, spec.area)?;
             let repo = client.open(&spec.path).map_err(AppError::git)?;
             repo.raw_repo()
                 .check_version_branch_merge(&draft.version)
                 .map_err(|error| match &error {
                     wp_git::GitError::InvalidOperation(reason)
-                        if reason.starts_with("草稿与远端 main 存在文件冲突") =>
+                        if reason.starts_with("草稿与远端目标分支 ") =>
                     {
                         AppError::conflict_with_code(
                             "RELEASE_DRAFT_CONFLICT",
@@ -266,7 +309,7 @@ pub async fn reconcile_release_workspace(system: SystemKind) -> Result<Option<St
                     _ => AppError::git(error),
                 })?;
         }
-        // 同步只更新远端 main；草稿候选保持本地内容供详情比较，
+        // 同步只更新远端目标分支；草稿候选保持本地内容供详情比较，
         // 合并操作推迟到发布或用户明确选择整个差异时。
         persist_draft_sources(&client, &specs, draft.id, &draft.version).await?;
         return Ok(Some(draft.version));
@@ -286,12 +329,13 @@ pub async fn resolve_release_conflict(
         .filter(|draft| draft.id == release_id)
         .ok_or_else(|| AppError::validation("只能处理当前草稿的远端差异"))?;
     let setting = Setting::load();
-    let client = super::build_git_client(&setting)?;
+    let client = super::build_git_client(&setting, system)?;
     let specs = configured_repositories(&setting)
         .into_iter()
         .filter(|spec| spec.system == system)
         .collect::<Vec<_>>();
     for spec in &specs {
+        let client = super::build_git_client_for_area(&setting, system, spec.area)?;
         let repo = client.open(&spec.path).map_err(AppError::git)?;
         if repo
             .status()
@@ -309,6 +353,7 @@ pub async fn resolve_release_conflict(
             .map_err(AppError::git)?;
     }
     for spec in &specs {
+        let client = super::build_git_client_for_area(&setting, system, spec.area)?;
         let repo = client.open(&spec.path).map_err(AppError::git)?;
         repo.raw_repo()
             .resolve_version_branch(&draft.version, use_remote)
@@ -318,13 +363,15 @@ pub async fn resolve_release_conflict(
 }
 
 async fn persist_draft_sources(
-    client: &GitClient,
+    _client: &GitClient,
     specs: &[RepoSpec],
     release_id: i32,
     version: &str,
 ) -> Result<(), AppError> {
     let existing_targets = find_release_git_targets(release_id).await?;
     for spec in specs {
+        let setting = Setting::load();
+        let client = super::build_git_client_for_area(&setting, spec.system, spec.area)?;
         let alias = release_target_alias(spec.system, spec.area);
         if let Some(completed) = existing_targets
             .iter()
@@ -352,7 +399,7 @@ async fn persist_draft_sources(
             let repo = client.open(&spec.path).map_err(AppError::git)?;
             let raw = repo.raw_repo().raw_repo();
             let remote_main_sha = raw
-                .revparse_single("refs/remotes/origin/main")
+                .revparse_single(&format!("refs/remotes/origin/{}", client.branch()))
                 .map_err(AppError::git)?
                 .id()
                 .to_string();
@@ -382,7 +429,7 @@ pub(super) async fn persist_current_draft_sources(
     version: &str,
 ) -> Result<(), AppError> {
     let setting = Setting::load();
-    let client = super::build_git_client(&setting)?;
+    let client = super::build_git_client(&setting, system)?;
     let specs = configured_repositories(&setting)
         .into_iter()
         .filter(|spec| spec.system == system)
@@ -391,7 +438,7 @@ pub(super) async fn persist_current_draft_sources(
 }
 
 fn release_target_alias(system: SystemKind, area: ProjectArea) -> &'static str {
-    if system == SystemKind::WfusionMetrics {
+    if system == SystemKind::WfusionOps {
         "wfusion-ops"
     } else {
         repo_name(system, area)
@@ -415,7 +462,7 @@ pub fn spawn_git_remote_sync_task() {
             for system in [
                 SystemKind::Wparse,
                 SystemKind::WfusionSec,
-                SystemKind::WfusionMetrics,
+                SystemKind::WfusionOps,
             ] {
                 match reconcile_release_workspace(system).await {
                     Ok(draft) => {
@@ -453,11 +500,12 @@ pub(super) async fn prepare_release_branch(
     version: &str,
 ) -> Result<(), AppError> {
     let setting = Setting::load();
-    let client = super::build_git_client(&setting)?;
     for spec in configured_repositories(&setting)
         .into_iter()
         .filter(|spec| spec.system == system)
     {
+        let client =
+            super::build_git_client_for_version_area(&setting, system, spec.area, version)?;
         let repo = client.open(&spec.path).map_err(AppError::git)?;
         let is_dirty = repo
             .status()
@@ -500,13 +548,15 @@ fn preserve_dirty_worktree_on_release_branch(
         .as_deref()
         .and_then(|name| name.strip_prefix('v'))
         .is_some_and(|name| {
-            let parts = name.split('.').collect::<Vec<_>>();
+            let numeric = name.split_once('-').map_or(name, |(numeric, _)| numeric);
+            let parts = numeric.split('.').collect::<Vec<_>>();
             parts.len() == 3
                 && parts
                     .iter()
                     .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
         });
-    if !matches!(head_name.as_deref(), Some("main" | DEPLOYED_BRANCH))
+    if !matches!(head_name.as_deref(), Some(DEPLOYED_BRANCH))
+        && head_name.as_deref() != Some(repo.raw_repo().branch.as_str())
         && !is_previous_version_branch
     {
         return Err(AppError::conflict_with_code(
@@ -518,7 +568,9 @@ fn preserve_dirty_worktree_on_release_branch(
     let source_ref = raw
         .find_reference(&format!(
             "refs/heads/{}",
-            head_name.as_deref().unwrap_or("main")
+            head_name
+                .as_deref()
+                .unwrap_or(repo.raw_repo().branch.as_str())
         ))
         .map_err(AppError::git)?;
     let source_oid = source_ref
@@ -619,6 +671,14 @@ async fn clone_repository_into_fixed_path(
         Ok(repository) => drop(repository),
         Err(error) => {
             let _ = std::fs::remove_dir_all(&staging_path);
+            if error.to_string().contains("refs/remotes/origin/") {
+                return Err(AppError::validation(format!(
+                    "目标 Git 分支不存在: system={}, area={}, branch={}",
+                    spec.system.as_ref(),
+                    spec.area.as_ref(),
+                    client.branch()
+                )));
+            }
             return Err(remote_repository_access_error(spec, "克隆", error));
         }
     }
@@ -636,6 +696,15 @@ async fn clone_repository_into_fixed_path(
             return Err(AppError::git(error));
         }
     }
+
+    client
+        .open(&staging_path)
+        .map_err(AppError::git)?
+        .raw_repo()
+        .raw_repo()
+        .config()
+        .and_then(|mut config| config.set_str("station.targetBranch", &client.branch()))
+        .map_err(AppError::git)?;
 
     let backup_path = if spec.path.exists() {
         let backup_path = unique_sibling_path(&spec.path, "replace");
@@ -716,8 +785,15 @@ fn preserve_local_baseline(
         "Preserve local deployed baseline",
     )
     .map_err(AppError::git)?;
+    raw.reference(
+        &format!("refs/station/branch-baselines/{}", client.branch()),
+        oid,
+        true,
+        "Preserve target branch baseline",
+    )
+    .map_err(AppError::git)?;
     let origin_main = raw
-        .revparse_single("refs/remotes/origin/main")
+        .revparse_single(&format!("refs/remotes/origin/{}", client.branch()))
         .map_err(AppError::git)?
         .id();
     raw.reference(
@@ -729,8 +805,13 @@ fn preserve_local_baseline(
     .map_err(AppError::git)?;
     raw.set_head(&format!("refs/heads/{DEPLOYED_BRANCH}"))
         .map_err(AppError::git)?;
-    raw.reference("refs/heads/main", origin_main, true, "Track remote main")
-        .map_err(AppError::git)?;
+    raw.reference(
+        &format!("refs/heads/{}", client.branch()),
+        origin_main,
+        true,
+        "Track remote branch",
+    )
+    .map_err(AppError::git)?;
     info!(
         "已保存本地配置基线: system={}, area={}, commit={}",
         spec.system.as_ref(),
@@ -809,10 +890,10 @@ async fn repository_sync_snapshot(
         let repo = client.open(&spec.path).map_err(AppError::git)?;
         let raw = repo.raw_repo().raw_repo();
         let remote_main_sha = raw
-            .find_reference("refs/remotes/origin/main")
+            .find_reference(&format!("refs/remotes/origin/{}", client.branch()))
             .map_err(AppError::git)?
             .target()
-            .ok_or_else(|| AppError::git("远端 main 缺少目标提交"))?
+            .ok_or_else(|| AppError::git(format!("远端 {} 缺少目标提交", client.branch())))?
             .to_string();
         let head = raw.head().map_err(AppError::git)?;
         (
@@ -894,14 +975,19 @@ async fn ensure_single_repository_inner(
         .ok()
         .and_then(|remote| remote.url().ok().map(str::to_string));
     let switched_remote = old_url.as_deref() != Some(spec.url.as_str());
+    let previous_branch = raw
+        .config()
+        .and_then(|config| config.get_string("station.targetBranch"))
+        .unwrap_or_else(|_| "main".to_string());
+    let switched_branch = previous_branch != client.branch();
     let dirty = !repo
         .status()
         .map_err(AppError::git)?
         .iter()
         .all(|status| status.status.bits() == 0);
-    if switched_remote && dirty {
+    if (switched_remote || switched_branch) && dirty {
         return Err(AppError::git(format!(
-            "切换 Git 远端前本地仓库必须干净: system={}, area={}",
+            "切换 Git 远端或目标分支前本地仓库必须干净: system={}, area={}",
             spec.system.as_ref(),
             spec.area.as_ref()
         )));
@@ -930,17 +1016,30 @@ async fn ensure_single_repository_inner(
     repo.raw_repo()
         .fetch_all()
         .map_err(|error| remote_repository_access_error(spec, "拉取", error))?;
+    if raw
+        .find_reference(&format!("refs/remotes/origin/{}", client.branch()))
+        .is_err()
+    {
+        return Err(AppError::validation(format!(
+            "目标 Git 分支不存在: system={}, area={}, branch={}",
+            spec.system.as_ref(),
+            spec.area.as_ref(),
+            client.branch()
+        )));
+    }
 
     if switched_remote {
         repo.raw_repo().reset_main_to_origin().map_err(|error| {
             AppError::git(format!(
-                "首次切换远端并检出 main 失败: system={}, area={}, error={error}",
+                "首次切换远端并检出目标分支 {} 失败: system={}, area={}, error={error}",
+                client.branch(),
                 spec.system.as_ref(),
                 spec.area.as_ref()
             ))
         })?;
         info!(
-            "项目仓库已切换到新远端 main: system={}, area={}",
+            "项目仓库已切换到新远端目标分支 {}: system={}, area={}",
+            client.branch(),
             spec.system.as_ref(),
             spec.area.as_ref()
         );
@@ -949,12 +1048,40 @@ async fn ensure_single_repository_inner(
             .fast_forward_main_from_origin()
             .map_err(|error| {
                 AppError::git(format!(
-                    "同步远端 main 失败: system={}, area={}, error={error}",
+                    "同步远端目标分支 {} 失败: system={}, area={}, error={error}",
+                    client.branch(),
                     spec.system.as_ref(),
                     spec.area.as_ref()
                 ))
             })?;
     }
+    if switched_branch && !switched_remote {
+        let target = raw
+            .find_reference(&format!("refs/heads/{}", client.branch()))
+            .and_then(|reference| reference.peel_to_commit())
+            .map_err(AppError::git)?;
+        let oid = target.id();
+        raw.reference(
+            LOCAL_BASELINE_REF,
+            oid,
+            true,
+            "Switch Station target branch",
+        )
+        .map_err(AppError::git)?;
+        raw.reference(
+            &format!("refs/station/branch-baselines/{}", client.branch()),
+            oid,
+            true,
+            "Preserve switched branch baseline",
+        )
+        .map_err(AppError::git)?;
+        repo.raw_repo()
+            .checkout_deployed_commit(&oid.to_string())
+            .map_err(AppError::git)?;
+    }
+    raw.config()
+        .and_then(|mut config| config.set_str("station.targetBranch", &client.branch()))
+        .map_err(AppError::git)?;
     // 修复旧逻辑首次克隆时建立的空工作树；只处理带有该专用提交信息的基线。
     if let (Ok(baseline), Ok(deployed)) = (
         raw.revparse_single(LOCAL_BASELINE_REF)
@@ -1011,7 +1138,7 @@ pub(crate) async fn activate_release_branch(
 
 /// 创建新草稿时优先延续最近发布记录中保存的候选提交。
 fn activate_release_branch_from_candidates(
-    client: &GitClient,
+    _client: &GitClient,
     system: SystemKind,
     version: &str,
     saved_candidates: &HashMap<String, String>,
@@ -1022,6 +1149,7 @@ fn activate_release_branch_from_candidates(
         .filter(|spec| spec.system == system)
         .collect::<Vec<_>>();
     for spec in specs {
+        let client = super::build_git_client_for_area(&setting, system, spec.area)?;
         let repo = client.open(&spec.path).map_err(AppError::git)?;
         let is_dirty = repo
             .status()
@@ -1045,7 +1173,7 @@ fn activate_release_branch_from_candidates(
                 Some(candidate) => candidate,
                 None => raw
                     .find_reference(&format!("refs/heads/{DEPLOYED_BRANCH}"))
-                    .or_else(|_| raw.find_reference("refs/heads/main"))
+                    .or_else(|_| raw.find_reference(&format!("refs/heads/{}", client.branch())))
                     .and_then(|reference| reference.peel_to_commit())
                     .map_err(AppError::git)?,
             };
@@ -1093,7 +1221,7 @@ async fn latest_saved_candidate_shas(
 }
 
 async fn has_unreleased_changes(
-    client: &GitClient,
+    _client: &GitClient,
     system: SystemKind,
     specs: &[RepoSpec],
 ) -> Result<bool, AppError> {
@@ -1110,6 +1238,8 @@ async fn has_unreleased_changes(
             continue;
         };
         let alias = release_target_alias(system, area);
+        let setting = Setting::load();
+        let client = super::build_git_client_for_area(&setting, system, spec.area)?;
         let published_sha = if let Some(latest) = &latest {
             find_release_git_targets(latest.id)
                 .await?
@@ -1123,7 +1253,7 @@ async fn has_unreleased_changes(
             let repo = client.open(&spec.path).map_err(AppError::git)?;
             repo.raw_repo()
                 .raw_repo()
-                .find_reference("refs/heads/main")
+                .find_reference(&format!("refs/heads/{}", client.branch()))
                 .and_then(|reference| reference.peel_to_commit())
                 .map_err(AppError::git)?
                 .id()

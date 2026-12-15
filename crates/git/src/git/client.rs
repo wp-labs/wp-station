@@ -16,6 +16,10 @@ impl GitClient {
         Self { config }
     }
 
+    pub fn branch(&self) -> String {
+        self.config.default_branch()
+    }
+
     pub async fn clone_existing<P: AsRef<Path>>(
         &self,
         clone_url: &str,
@@ -43,6 +47,7 @@ impl GitClient {
         let mut fetch_options = git2::FetchOptions::new();
         fetch_options.remote_callbacks(callbacks);
         let mut builder = git2::build::RepoBuilder::new();
+        builder.branch(&self.config.default_branch());
         builder.fetch_options(fetch_options);
         builder
             .clone(clone_url, local_path.as_ref())

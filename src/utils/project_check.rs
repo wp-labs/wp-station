@@ -106,7 +106,7 @@ pub fn validate_project_in_dir(
         SystemKind::Wparse => {
             check_wparse_components_in_dir(project_path, target.to_wparse_components())
         }
-        SystemKind::WfusionSec | SystemKind::WfusionMetrics => {
+        SystemKind::WfusionSec | SystemKind::WfusionOps => {
             check_wfusion_in_dir(project_path, target)
         }
     }
@@ -221,7 +221,7 @@ fn disable_admin_api_for_local_validation(
 ) -> Result<(), AppError> {
     let file_name = match system {
         SystemKind::Wparse => FILE_WPARSE,
-        SystemKind::WfusionSec | SystemKind::WfusionMetrics => FILE_WFUSION,
+        SystemKind::WfusionSec | SystemKind::WfusionOps => FILE_WFUSION,
     };
     let conf_path = project_path.join(DIR_CONF).join(file_name);
     if !conf_path.is_file() {

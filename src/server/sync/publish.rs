@@ -23,11 +23,15 @@ pub async fn get_next_version_for_system(system: SystemKind) -> Result<String, A
 pub(crate) async fn get_next_version_for_system_locked(
     system: SystemKind,
 ) -> Result<String, AppError> {
+    let setting = Setting::load();
+    super::build_git_client(&setting, system)?;
+    let branch = setting.git_target_branch(system);
+    let suffix = if branch == "main" { None } else { Some(branch) };
     let (releases, _) = find_all_releases(Some(system), 1, 1000, None, None, None, None).await?;
     let versions = releases
         .iter()
         .filter(|release| release.release_group != GROUP_DRAFT)
-        .filter_map(|release| parse_semver(&release.version))
+        .filter_map(|release| parse_semver(&release.version, suffix))
         .collect::<Vec<_>>();
 
     let next = versions
@@ -35,7 +39,12 @@ pub(crate) async fn get_next_version_for_system_locked(
         .max()
         .map(|(major, minor, patch)| (major, minor, patch.saturating_add(1)))
         .unwrap_or((1, 0, 1));
-    Ok(format!("v{}.{}.{}", next.0, next.1, next.2))
+    let version = format!("v{}.{}.{}", next.0, next.1, next.2);
+    Ok(if let Some(suffix) = suffix {
+        format!("{version}-{suffix}")
+    } else {
+        version
+    })
 }
 
 /// 兼容旧调用：默认按 WParse 工作区计算版本号。
@@ -43,13 +52,33 @@ pub async fn get_next_version() -> Result<String, AppError> {
     get_next_version_for_system(SystemKind::Wparse).await
 }
 
-fn parse_semver(raw: &str) -> Option<(u32, u32, u32)> {
+fn parse_semver(raw: &str, expected_suffix: Option<&str>) -> Option<(u32, u32, u32)> {
     let value = raw.strip_prefix('v').or_else(|| raw.strip_prefix('V'))?;
-    let mut pieces = value.split('.');
+    let (number, suffix) = value
+        .split_once('-')
+        .map_or((value, None), |(number, suffix)| (number, Some(suffix)));
+    if suffix != expected_suffix {
+        return None;
+    }
+    let mut pieces = number.split('.');
     let major = pieces.next()?.parse().ok()?;
     let minor = pieces.next()?.parse().ok()?;
     let patch = pieces.next()?.parse().ok()?;
     pieces.next().is_none().then_some((major, minor, patch))
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::parse_semver;
+
+    #[test]
+    fn main_and_named_branch_versions_have_separate_sequences() {
+        assert_eq!(parse_semver("v1.0.8", None), Some((1, 0, 8)));
+        assert_eq!(parse_semver("v1.0.8-alpha", Some("alpha")), Some((1, 0, 8)));
+        assert_eq!(parse_semver("v1.0.8-alpha", None), None);
+        assert_eq!(parse_semver("v1.0.8", Some("alpha")), None);
+        assert_eq!(parse_semver("v1.0.8-beta", Some("alpha")), None);
+    }
 }
 
 /// 将一次配置/规则修改只提交到 Station 本地版本分支。
@@ -123,7 +152,6 @@ async fn push_and_tag_release_internal(
 ) -> Result<(), AppError> {
     let _workspace_lock = super::lock_workspace_git(system).await?;
     let setting = Setting::load();
-    let client = super::build_git_client(&setting)?;
     let layout = layout_for_system(system).as_repo_layout();
     let mut seen_paths = BTreeSet::new();
     let mut repositories = Vec::new();
@@ -140,6 +168,7 @@ async fn push_and_tag_release_internal(
         let sources = find_release_git_targets(release_id).await?;
         let mut pending = Vec::new();
         for (path, label, alias) in repositories {
+            let client = release_repo_client(&setting, system, version, alias)?;
             let source = sources
                 .iter()
                 .find(|source| source.repo == alias)
@@ -174,6 +203,7 @@ async fn push_and_tag_release_internal(
         }
         let mut expected_mains = BTreeMap::new();
         for (path, _, alias) in &repositories {
+            let client = release_repo_client(&setting, system, version, alias)?;
             let source = sources
                 .iter()
                 .find(|source| {
@@ -191,12 +221,12 @@ async fn push_and_tag_release_internal(
                 .check_version_branch_merge(version)
                 .map_err(|error| match &error {
                     wp_git::GitError::InvalidOperation(reason)
-                        if reason.starts_with("草稿与远端 main 存在文件冲突") =>
+                        if reason.starts_with("草稿与远端目标分支 ") =>
                     {
                         AppError::conflict_with_code(
                             "RELEASE_DRAFT_CONFLICT",
                             format!(
-                                "仓库 {alias} 的本地草稿与远端 main 存在冲突，请在草稿详情选择远程或本地后再发布"
+                                "仓库 {alias} 的本地草稿与远端 {} 存在冲突，请在草稿详情选择远程或本地后再发布", client.branch()
                             ),
                         )
                     }
@@ -213,7 +243,7 @@ async fn push_and_tag_release_internal(
             }
             let raw = repo.raw_repo().raw_repo();
             let actual_main = raw
-                .revparse_single("refs/remotes/origin/main")
+                .revparse_single(&format!("refs/remotes/origin/{}", client.branch()))
                 .map_err(AppError::git)?
                 .id()
                 .to_string();
@@ -235,7 +265,8 @@ async fn push_and_tag_release_internal(
             }
             .ok_or_else(|| {
                 AppError::validation(format!(
-                    "仓库 {alias} 的远端 main 已变化，请先同步远端并重新查看 diff"
+                    "仓库 {alias} 的远端 {} 已变化，请先同步远端并重新查看 diff",
+                    client.branch()
                 ))
             })?;
             if actual_main != expected_main || actual_branch != expected_branch {
@@ -268,9 +299,24 @@ async fn push_and_tag_release_internal(
     }
 
     for (path, label, alias) in repositories {
+        let client = release_repo_client(&setting, system, version, alias)?;
         merge_version_and_tag(release_id, alias, &client, &path, version, &label).await?;
     }
     Ok(())
+}
+
+fn release_repo_client(
+    setting: &Setting,
+    system: SystemKind,
+    version: &str,
+    alias: &str,
+) -> Result<GitClient, AppError> {
+    let area = if alias == "wparse-infra" {
+        ProjectArea::Infra
+    } else {
+        ProjectArea::Models
+    };
+    super::build_git_client_for_version_area(setting, system, area, version)
 }
 
 fn repo_alias(system: SystemKind, group: ReleaseGroup) -> &'static str {
@@ -278,7 +324,7 @@ fn repo_alias(system: SystemKind, group: ReleaseGroup) -> &'static str {
         (SystemKind::Wparse, ReleaseGroup::Models) => "wparse-models",
         (SystemKind::Wparse, ReleaseGroup::Infra) => "wparse-infra",
         (SystemKind::WfusionSec, _) => "wfusion-sec",
-        (SystemKind::WfusionMetrics, _) => "wfusion-ops",
+        (SystemKind::WfusionOps, _) => "wfusion-ops",
     }
 }
 
@@ -337,7 +383,7 @@ async fn merge_version_and_tag(
         if let Some((Some(expected_main), Some(_expected_branch))) = &expected_source {
             let raw = repo.raw_repo().raw_repo();
             let remote_main = raw
-                .revparse_single("refs/remotes/origin/main")
+                .revparse_single(&format!("refs/remotes/origin/{}", client.branch()))
                 .map_err(AppError::git)?
                 .id()
                 .to_string();
@@ -360,10 +406,10 @@ async fn merge_version_and_tag(
 
         let raw = repo.raw_repo().raw_repo();
         let base_main_sha = raw
-            .find_reference("refs/heads/main")
+            .find_reference(&format!("refs/heads/{}", client.branch()))
             .map_err(AppError::git)?
             .target()
-            .ok_or_else(|| AppError::git("refs/heads/main 缺少目标提交"))?
+            .ok_or_else(|| AppError::git(format!("目标分支 {} 缺少目标提交", client.branch())))?
             .to_string();
         let branch_sha = raw
             .find_reference(&format!("refs/heads/{version}"))
@@ -390,14 +436,15 @@ async fn merge_version_and_tag(
         }
 
         repo.raw_repo()
-            .merge_branch_into("main", version)
+            .merge_branch_into(&client.branch(), version)
             .map_err(|error| {
                 AppError::git(format!(
-                    "合并版本分支到 main 失败: repo={label}, error={error}"
+                    "合并版本分支到 {} 失败: repo={label}, error={error}",
+                    client.branch()
                 ))
             })?;
         let main_commit = raw
-            .find_reference("refs/heads/main")
+            .find_reference(&format!("refs/heads/{}", client.branch()))
             .and_then(|reference| reference.peel_to_commit())
             .map_err(AppError::git)?;
         let main_commit_sha = main_commit.id().to_string();
@@ -421,7 +468,10 @@ async fn merge_version_and_tag(
             .map_err(AppError::from)?;
         }
         repo.raw_repo().push_main().map_err(|error| {
-            AppError::git(format!("推送 main 失败: repo={label}, error={error}"))
+            AppError::git(format!(
+                "推送目标分支 {} 失败: repo={label}, error={error}",
+                client.branch()
+            ))
         })?;
         if let Some(release_id) = release_id {
             update_release_git_target(
@@ -488,7 +538,10 @@ async fn merge_version_and_tag(
             .await
             .map_err(AppError::from)?;
         }
-        info!("发布版本已合并到 main 并打 tag: repo={label}, version={version}");
+        info!(
+            "发布版本已合并到目标分支 {} 并打 tag: repo={label}, version={version}",
+            client.branch()
+        );
         Ok::<(), AppError>(())
     }
     .await;

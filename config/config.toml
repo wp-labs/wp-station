@@ -23,10 +23,14 @@ url = "sqlite://db/station.db"
 # ssl_mode = "prefer"
 
 [git]
-wparse_infra_url = "https://cnb.cool/dy-sec/jingang-cust/zone-alpha/center-infra-alpha"
-wparse_models_url = "https://cnb.cool/dy-sec/jingang-cust/wist/wp-rules-center"
-wfusion_sec_url = "https://cnb.cool/dy-sec/jingang-cust/wist/wf-rules-sec"
-wfusion_metrics_url = "https://cnb.cool/dy-sec/jingang-cust/wist/wf-rules-ops"
+wp_infra_url = "https://cnb.cool/dy-sec/jingang-cust/zone-alpha/center-infra-alpha"
+wp_models_url = "https://cnb.cool/dy-sec/jingang-cust/wist/wp-rules-center"
+wf_sec_url = "https://cnb.cool/dy-sec/jingang-cust/wist/wf-rules-sec"
+wf_ops_url = "https://cnb.cool/dy-sec/jingang-cust/wist/wf-rules-ops"
+wp_models_branch = "alpha"
+# wp_infra_branch = "alpha"
+# wf_sec_branch = "alpha"
+# wf_ops_branch = "alpha"
 username = "cnb"
 password = "cVrVXfL8Eve481bdaOz8lBVji1A"
 

@@ -56,10 +56,10 @@ pub async fn reconcile_release_workspace_api(
             }
             let setting = Setting::load();
             let detail = [
-                &setting.git.wparse_infra_url,
-                &setting.git.wparse_models_url,
-                &setting.git.wfusion_sec_url,
-                &setting.git.wfusion_metrics_url,
+                setting.git_remote_url(SystemKind::Wparse, crate::utils::ProjectArea::Infra),
+                setting.git_remote_url(SystemKind::Wparse, crate::utils::ProjectArea::Models),
+                setting.git_remote_url(SystemKind::WfusionSec, crate::utils::ProjectArea::Models),
+                setting.git_remote_url(SystemKind::WfusionOps, crate::utils::ProjectArea::Models),
             ]
             .into_iter()
             .filter(|url| !url.is_empty())

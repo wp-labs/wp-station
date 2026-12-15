@@ -209,7 +209,7 @@ fn import_layout_system(dir: &Path, target: SystemKind) -> Option<SystemKind> {
     }
     let other = match target {
         SystemKind::Wparse => SystemKind::WfusionSec,
-        SystemKind::WfusionSec | SystemKind::WfusionMetrics => SystemKind::Wparse,
+        SystemKind::WfusionSec | SystemKind::WfusionOps => SystemKind::Wparse,
     };
     has_split_import_dirs(dir, other).then_some(other)
 }
