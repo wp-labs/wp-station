@@ -77,6 +77,8 @@ wfusion_metrics_url = "http://127.0.0.1:3000/gitea/wf-rules-ops.git"
 
 本地 Git 仓库默认位于当前工作目录的 `git_repos/`。常规配置支持环境变量覆盖，例如 `WP_STATION__WEB__PORT=8082`。知识库同步的数据库、Redis、Doris 地址及凭据只由部署环境变量注入，不写入 `config/config.toml`，也不在页面编辑。
 
+Docker 部署时工作目录是 `/app`，需把 `/app/git_repos` 挂载到可持久化且 `appuser` 可写的目录。数据库与仓库目录必须一起保留；若容器重建后只保留数据库，发布记录仍在，但详情 diff 无法读取已丢失的本地 Git 仓库。
+
 私有 Git 仓库认证填写在本地私密配置 `config/config.local.toml`，该文件不纳入 Git。复制 `config/config.local.toml.example` 后，填写有四个仓库读写权限的账号和 Access Token，然后重启 Station。Git 凭据只用于 HTTPS Git transport，不会写入 remote URL。部署环境可由容器 Secret 注入 `WP_STATION__GIT__USERNAME` / `WP_STATION__GIT__PASSWORD`，环境变量优先级高于本地文件。
 
 Station 只使用 Git clone/fetch/push，不调用 Gitea API；本地联调可把四个 URL 指向本机 Gitea，部署后替换成 CNB 仓库地址。部署时由容器编排或 Secret 管理器注入同名环境变量；令牌只授予这四个仓库所需的读取和写入权限。

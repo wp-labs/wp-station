@@ -1,6 +1,6 @@
 [package]
 name = "wp-station"
-version = "1.0.2" #@gxl:set(version)
+version = "1.0.3" #@gxl:set(version)
 edition = "2024"
 build = "build.rs"
 

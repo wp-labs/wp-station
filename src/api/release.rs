@@ -72,7 +72,7 @@ pub async fn reconcile_release_workspace_api(
                 detail
             );
             return Err(AppError::git(
-                "无法访问远端 Git 仓库，请检查仓库地址、用户名/密钥和网络配置；详细原因请查看 Station 服务端日志",
+                "项目 Git 仓库同步失败，请检查本地仓库目录、远端地址、凭据和网络；详细原因请查看 Station 服务端日志",
             ));
         }
     };

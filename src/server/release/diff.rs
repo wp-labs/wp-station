@@ -4,6 +4,8 @@
 
 use std::path::Path;
 
+use wp_git::{GitClient, LocalRepository};
+
 use crate::constants::{git::REPO_BASELINE_TAG, release::GROUP_DRAFT};
 use crate::db::{
     Release, ReleaseGroup, find_latest_successful_release_by_group,
@@ -74,7 +76,7 @@ pub async fn get_release_diff_logic(
             vec![("models", layout.models_root), ("infra", layout.infra_root)]
         };
         for (area, path) in paths {
-            let repo = client.open(&path).map_err(AppError::git)?;
+            let repo = open_release_repo(&client, &path)?;
             if let Err(error) = repo.raw_repo().check_version_branch_merge(&release.version) {
                 match &error {
                     wp_git::GitError::InvalidOperation(reason)
@@ -98,6 +100,27 @@ pub async fn get_release_diff_logic(
         limit,
         has_more: loaded_count < total_files,
     })
+}
+
+fn open_release_repo(client: &GitClient, path: &Path) -> Result<LocalRepository, AppError> {
+    if !path.join(".git").exists() {
+        let repo = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("unknown");
+        tracing::warn!(
+            "发布差异所需的本地 Git 仓库不存在: repo={}, path={}",
+            repo,
+            path.display()
+        );
+        return Err(AppError::conflict_with_code(
+            "LOCAL_GIT_REPOSITORY_MISSING",
+            format!(
+                "本地 Git 仓库 {repo} 不存在，请检查 Station 的 git_repos 持久化目录，再点击同步远端"
+            ),
+        ));
+    }
+    client.open(path).map_err(AppError::git)
 }
 
 /// 归一化分页窗口，避免前端传入过大的 diff 明细范围。
@@ -216,7 +239,7 @@ async fn collect_release_diff_for_group(
 
     let mut merged_files = Vec::new();
     for project_path in repo_targets {
-        let repo = git_client.open(&project_path).map_err(AppError::git)?;
+        let repo = open_release_repo(&git_client, &project_path)?;
         // 新发布使用数据库记录的提交 SHA；旧发布没有 SHA 时才回退到 tag。
         let base_ref = if target_version.is_none() {
             // 草稿始终以远端 main 为旧内容，本地候选分支为修改后内容。

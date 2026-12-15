@@ -132,7 +132,7 @@ function SystemReleasePage() {
   const [publishProgress, setPublishProgress] = useState(null);
   const [publishSubmitting, setPublishSubmitting] = useState(false);
   const [syncingRemote, setSyncingRemote] = useState(false);
-  const [gitInitError, setGitInitError] = useState(false);
+  const [gitInitError, setGitInitError] = useState('');
   const publishSubmitLockRef = useRef(false);
 
   const getRestoreGroups = (releaseRecord) => (
@@ -311,8 +311,8 @@ function SystemReleasePage() {
     Promise.all(['wparse', 'wfusion-sec', 'wfusion-metrics'].map(fetchGitSyncStatus))
       .then((groups) => setGitInitError(groups.some(
         (states) => states.some((state) => state.status === 'FAILED'),
-      )))
-      .catch(() => setGitInitError(true));
+      ) ? 'systemRelease.gitRepositoryUnavailable' : ''))
+      .catch(() => setGitInitError('systemRelease.gitRepositoryUnavailable'));
   }, [currentSystem, page, pageSize]);
 
   const handleSyncRemote = async () => {
@@ -320,16 +320,21 @@ function SystemReleasePage() {
     setSyncingRemote(true);
     try {
       await reconcileReleaseWorkspace(currentSystem);
-      setGitInitError(false);
+      setGitInitError('');
       await loadReleases();
       message.success(t('systemRelease.syncRemoteSuccess'));
     } catch (error) {
       const errorCode = error?.response?.data?.error?.code;
       const isConflict = errorCode === 'RELEASE_DRAFT_CONFLICT';
-      if (!isConflict) setGitInitError(true);
+      const localMissing = errorCode === 'LOCAL_GIT_REPOSITORY_MISSING';
+      if (!isConflict) setGitInitError(localMissing
+        ? 'systemRelease.gitLocalRepositoryMissing'
+        : 'systemRelease.gitRepositoryUnavailable');
       message.error(isConflict
         ? '远端更新与本地草稿冲突，请打开草稿详情选择远程或本地'
-        : t('systemRelease.gitConnectionFailed'));
+        : t(localMissing
+          ? 'systemRelease.gitLocalRepositoryMissing'
+          : 'systemRelease.gitRepositoryUnavailable'));
     } finally {
       setSyncingRemote(false);
     }
@@ -1098,7 +1103,7 @@ function SystemReleasePage() {
 
         {/* 发布记录 */}
         {gitInitError && (
-          <Alert type="error" showIcon message={t('systemRelease.gitConnectionFailed')} />
+          <Alert type="error" showIcon message={t(gitInitError)} />
         )}
         <div className="release-main">
           <header className="release-list-header">

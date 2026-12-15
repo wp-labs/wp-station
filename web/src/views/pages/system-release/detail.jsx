@@ -182,13 +182,16 @@ function ReleaseDetailPage() {
         }));
       });
     } catch (diffError) {
+      const errorCode = diffError?.response?.data?.error?.code;
       setDiffState((prev) => ({
         ...prev,
         loading: false,
         loadingMore: false,
         initialized: true,
         error: {
-          message: diffError.message || t('systemRelease.diffLoadFailed'),
+          message: errorCode === 'LOCAL_GIT_REPOSITORY_MISSING'
+            ? diffError.response.data.error.message
+            : t('systemRelease.diffLoadFailed'),
         },
       }));
     } finally {

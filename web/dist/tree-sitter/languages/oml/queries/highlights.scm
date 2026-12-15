@@ -23,6 +23,11 @@
   "option"
   "keys"
   "get"
+  "array"
+  "order"
+  "by"
+  "limit"
+  "access_direct"
 ] @keyword
 
 ; ── Data types ──
@@ -52,6 +57,15 @@
   "Time::to_ts"
   "Time::to_ts_ms"
   "Time::to_ts_us"
+  "Time::from_ts"
+  "Time::from_ts_ms"
+  "Time::from_ts_us"
+  "on_fail"
+  "intranet_replace"
+  "ip_to_biguint"
+  "intranet_ip"
+  "hex_decode"
+  "hex_encode"
   "to_json"
   "to_str"
   "skip_empty"
@@ -136,6 +150,9 @@
 ; ── Typed values ──
 (value_expr
   (identifier) @constant)
+(value_expr
+  (path) @constant)
+(bare_value) @constant
 
 ; ── JSON paths ──
 (json_path) @string.special

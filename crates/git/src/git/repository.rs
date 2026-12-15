@@ -23,6 +23,13 @@ mod merge_check_tests {
     use std::path::Path;
     use std::process::Command;
 
+    #[test]
+    fn git_transports_support_private_remote_urls() {
+        let version = git2::Version::get();
+        assert!(version.https(), "libgit2 must support HTTPS remotes");
+        assert!(version.ssh(), "libgit2 must support SSH remotes");
+    }
+
     fn git(dir: &Path, args: &[&str]) {
         let output = Command::new("git")
             .args(args)

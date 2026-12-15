@@ -18,6 +18,9 @@ COPY --chown=appuser:appgroup web/dist /app/web/dist
 # 复制运行配置
 COPY --chown=appuser:appgroup config /app/config
 
+# 本地仓库由非 root 进程克隆；部署时应将此目录挂载为持久化卷。
+RUN mkdir -p /app/git_repos && chown appuser:appgroup /app/git_repos
+
 USER appuser
 
 EXPOSE 8081
