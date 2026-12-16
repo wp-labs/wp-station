@@ -410,3 +410,164 @@ pub struct FileDiffInfo {
     pub change_type: String,
     pub diff_text: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::LocalRepository;
+    use crate::types::GitConfig;
+    use git2::{Repository, RepositoryInitOptions, Signature, Time};
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct LocalRepoFixture(PathBuf);
+
+    impl Drop for LocalRepoFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn fixture() -> (LocalRepoFixture, LocalRepository, String) {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "wp-git-local-repo-test-{}-{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&path).expect("create temporary git directory");
+
+        let initial_commit = {
+            let mut options = RepositoryInitOptions::new();
+            options.initial_head("main");
+            let repo = Repository::init_opts(&path, &options).expect("initialize local repository");
+            fs::write(path.join("config.yml"), "before: true\n").expect("write baseline file");
+            let mut index = repo.index().expect("open git index");
+            index
+                .add_path(std::path::Path::new("config.yml"))
+                .expect("stage baseline file");
+            index.write().expect("write git index");
+            let tree_id = index.write_tree().expect("write initial tree");
+            let tree = repo.find_tree(tree_id).expect("find initial tree");
+            let signature = Signature::new("Fixture", "fixture@example.test", &Time::new(1_000, 0))
+                .expect("create initial signature");
+            let commit_id = repo
+                .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
+                .expect("create initial commit");
+            repo.tag_lightweight("v1.0.0", &repo.find_object(commit_id, None).unwrap(), false)
+                .expect("create baseline tag");
+            commit_id.to_string()
+        };
+
+        let local_repo = LocalRepository::new(
+            GitConfig::new("fixture".to_string(), "unused-secret".to_string())
+                .with_branch("main".to_string()),
+            path.clone(),
+        )
+        .expect("open local repository wrapper");
+        (LocalRepoFixture(path), local_repo, initial_commit)
+    }
+
+    #[test]
+    fn local_repository_covers_file_commit_tag_history_and_checkout_operations() {
+        let (_fixture, repo, initial_commit) = fixture();
+        assert!(repo.status().expect("clean status").is_empty());
+
+        fs::write(repo.local_path().join("config.yml"), "after: true\n")
+            .expect("modify tracked file");
+        fs::write(repo.local_path().join("new.yml"), "new: true\n").expect("write new file");
+        fs::write(
+            repo.local_path().join("README.md"),
+            "ignored documentation\n",
+        )
+        .expect("write ignored readme");
+        fs::create_dir_all(repo.local_path().join(".run"))
+            .expect("create ignored runtime directory");
+        fs::write(repo.local_path().join(".run/output.json"), "{}")
+            .expect("write ignored runtime file");
+
+        let working_status = repo.status().expect("read working tree status");
+        assert!(working_status
+            .iter()
+            .any(|status| status.path == "config.yml"));
+        assert!(working_status.iter().any(|status| status.path == "new.yml"));
+        assert!(working_status
+            .iter()
+            .all(|status| status.path != "README.md"));
+        assert!(working_status
+            .iter()
+            .all(|status| !status.path.starts_with(".run/")));
+
+        repo.add_all().expect("stage allowed files");
+        let staged_diff = repo.diff_index_to_head().expect("diff index against HEAD");
+        assert_eq!(staged_diff.stats.files_changed, 2);
+        assert!(staged_diff.content.contains("before: true"));
+        assert!(staged_diff.content.contains("after: true"));
+
+        let second_commit = repo.commit("change configuration").expect("commit changes");
+        assert_ne!(second_commit, initial_commit);
+        let latest = repo.latest_commit().expect("read latest commit");
+        assert_eq!(latest.oid, second_commit);
+        assert_eq!(latest.message, "change configuration");
+        assert_eq!(latest.author, "fixture");
+        assert_eq!(latest.email, "fixture@localhost");
+        assert_eq!(repo.history(10).expect("read simplified history").len(), 2);
+        assert_eq!(repo.get_history(10).expect("read git history").len(), 2);
+
+        repo.create_tag("v1.1.0").expect("create release tag");
+        assert_eq!(repo.get_latest_tag().expect("find latest tag"), "v1.1.0");
+        assert!(repo
+            .list_tags()
+            .expect("list tags")
+            .contains(&"v1.0.0".to_string()));
+
+        let by_tag = repo
+            .diff_between_tags("v1.0.0", "v1.1.0")
+            .expect("compare release tags");
+        assert_eq!(by_tag.stats.files_changed, 2);
+        assert_eq!(by_tag.files.len(), 2);
+        let by_previous = repo
+            .diff_with_previous_version("v1.1.0")
+            .expect("compare against previous release");
+        assert_eq!(by_previous.stats.files_changed, 2);
+        let to_head = repo
+            .diff_tag_to_head("v1.0.0")
+            .expect("compare tag against HEAD");
+        assert_eq!(to_head.stats.files_changed, 2);
+        fs::remove_file(repo.local_path().join("README.md")).expect("remove ignored readme");
+        fs::remove_dir_all(repo.local_path().join(".run")).expect("remove ignored runtime files");
+        assert_eq!(
+            repo.diff_latest_tag_to_head()
+                .expect("compare latest tag against HEAD")
+                .stats
+                .files_changed,
+            0
+        );
+        let commit_diff = repo
+            .diff_commits(&initial_commit, &second_commit)
+            .expect("compare commit ids");
+        assert!(commit_diff.content.contains("after: true"));
+        assert!(commit_diff.content.contains("new: true"));
+
+        repo.create_branch("feature").expect("create local branch");
+        assert!(repo
+            .list_branches()
+            .expect("list local branches")
+            .contains(&"feature".to_string()));
+        repo.raw_repo()
+            .checkout_branch("feature")
+            .expect("checkout feature branch");
+        fs::write(repo.local_path().join("feature.yml"), "feature: true\n")
+            .expect("write feature file");
+        repo.add_all().expect("stage feature file");
+        repo.commit("feature change").expect("commit feature file");
+        repo.checkout("main").expect("checkout main branch");
+        assert!(!repo.local_path().join("feature.yml").exists());
+
+        repo.delete_tag("v1.1.0").expect("delete local tag");
+        assert!(!repo
+            .list_tags()
+            .expect("list remaining tags")
+            .contains(&"v1.1.0".to_string()));
+    }
+}

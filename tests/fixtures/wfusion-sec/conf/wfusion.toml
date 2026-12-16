@@ -1,0 +1,14 @@
+mode = "daemon"
+sources_dir = "topology/sources"
+sinks = "topology/sinks"
+windows = "models/windows.toml"
+
+[runtime]
+executor_parallelism = 1
+rule_exec_timeout = "30s"
+schemas = "models/schemas/**/*.wfs"
+rules = "models/rules/**/*.wfl"
+
+[admin_api]
+enabled = false
+bind = "127.0.0.1:19080"

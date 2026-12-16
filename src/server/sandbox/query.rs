@@ -232,3 +232,43 @@ fn compute_duration_ms(
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::sandbox::{Conclusion, RunOptions, TaskStatus};
+    use crate::utils::SystemKind;
+
+    #[test]
+    fn query_helpers_resolve_paths_and_clamp_negative_durations() {
+        let absolute = PathBuf::from(std::env::temp_dir()).join("sandbox-query.log");
+        assert_eq!(resolve_log_path(absolute.to_str().unwrap()), absolute);
+        assert_eq!(
+            resolve_log_path("relative/sandbox-query.log"),
+            Setting::workspace_root().join("relative/sandbox-query.log")
+        );
+
+        let now = Utc::now();
+        assert_eq!(
+            compute_duration_ms(Some(now), Some(now + chrono::Duration::milliseconds(123))),
+            Some(123)
+        );
+        assert_eq!(
+            compute_duration_ms(Some(now), Some(now - chrono::Duration::milliseconds(1))),
+            Some(0)
+        );
+        assert_eq!(compute_duration_ms(Some(now), None), None);
+        assert_eq!(compute_duration_ms(None, Some(now)), None);
+
+        let mut run = SandboxRun::new(1, SystemKind::Wparse, Vec::new(), RunOptions::default());
+        run.status = TaskStatus::Success;
+        run.started_at = Some(now);
+        run.ended_at = Some(now + chrono::Duration::milliseconds(123));
+        run.conclusion = Some(Conclusion::passed());
+        let item = history_item_from_run(&run);
+        assert_eq!(item.task_id, run.task_id);
+        assert!(item.passed);
+        assert_eq!(item.duration_ms, Some(123));
+        assert_eq!(item.sample_count, RunOptions::default().sample_count);
+    }
+}

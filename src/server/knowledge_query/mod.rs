@@ -64,3 +64,14 @@ pub async fn query_logic(sql: String) -> Result<Value, AppError> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn query_logic_rejects_blank_sql_without_loading_knowledge_runtime() {
+        let error = query_logic(" \n\t ".to_string()).await.unwrap_err();
+        assert!(matches!(error, AppError::Validation(message) if message == "SQL 不能为空"));
+    }
+}

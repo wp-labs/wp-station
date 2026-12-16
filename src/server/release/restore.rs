@@ -84,3 +84,85 @@ pub async fn restore_attempts_for_release(
     }
     Ok(attempts)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Duration, Utc};
+
+    fn release(id: i32, status: ReleaseStatus, group: &str, published_offset: i64) -> Release {
+        let now = Utc::now();
+        Release {
+            id,
+            system: "wparse".to_string(),
+            version: format!("v1.0.{id}"),
+            release_group: group.to_string(),
+            status: status.as_ref().to_string(),
+            pipeline: None,
+            created_by: None,
+            stages: None,
+            error_message: None,
+            created_at: now,
+            updated_at: now + Duration::seconds(id as i64),
+            published_at: Some(now + Duration::seconds(published_offset)),
+        }
+    }
+
+    #[test]
+    fn successful_release_selection_and_available_groups_follow_latest_passed_versions() {
+        let releases = vec![
+            release(1, ReleaseStatus::PASS, "models", 1),
+            release(2, ReleaseStatus::PASS, "models", 2),
+            release(3, ReleaseStatus::PASS, "infra", 1),
+            release(4, ReleaseStatus::PASS, "infra", 2),
+            release(5, ReleaseStatus::WAIT, "all", 3),
+            release(6, ReleaseStatus::FAIL, "all", 4),
+        ];
+
+        let models = successful_releases_for_group(&releases, ReleaseGroup::Models);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, 1);
+        assert_eq!(models[1].id, 2);
+        let infra = successful_releases_for_group(&releases, ReleaseGroup::Infra);
+        assert_eq!(infra.len(), 2);
+        assert_eq!(infra[0].id, 3);
+        assert_eq!(infra[1].id, 4);
+
+        let source_all = release(99, ReleaseStatus::PASS, "all", 99);
+        assert_eq!(
+            available_restore_groups(&source_all, &releases),
+            vec!["models".to_string(), "infra".to_string(), "all".to_string()]
+        );
+        let source_models = release(99, ReleaseStatus::PASS, "models", 99);
+        assert_eq!(
+            available_restore_groups(&source_models, &releases),
+            vec!["models".to_string()]
+        );
+        let source_infra = release(99, ReleaseStatus::PASS, "infra", 99);
+        assert_eq!(
+            available_restore_groups(&source_infra, &releases),
+            vec!["infra".to_string()]
+        );
+        let unsupported = release(99, ReleaseStatus::PASS, "draft", 99);
+        assert!(available_restore_groups(&unsupported, &releases).is_empty());
+    }
+
+    #[test]
+    fn latest_source_range_is_not_offered_as_a_restore_target() {
+        let source_models = release(20, ReleaseStatus::PASS, "models", 20);
+        let releases = vec![
+            release(1, ReleaseStatus::PASS, "models", 1),
+            source_models.clone(),
+        ];
+        assert!(available_restore_groups(&source_models, &releases).is_empty());
+
+        let only_one_success = vec![release(1, ReleaseStatus::PASS, "models", 1)];
+        assert!(
+            available_restore_groups(
+                &release(30, ReleaseStatus::PASS, "models", 30),
+                &only_one_success
+            )
+            .is_empty()
+        );
+    }
+}

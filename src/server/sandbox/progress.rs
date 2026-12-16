@@ -361,3 +361,328 @@ async fn store_stage_diagnostics(
     })
     .await;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::sandbox::{SandboxRun, SandboxStage, StageResult};
+
+    fn create_task(task_id: &str) -> Arc<SandboxTaskHandle> {
+        let mut run = SandboxRun::new(1, SystemKind::Wparse, Vec::new(), RunOptions::default());
+        run.task_id = task_id.to_string();
+        Arc::new(SandboxTaskHandle::new(run, SystemKind::Wparse))
+    }
+
+    #[tokio::test]
+    async fn stage_helpers_update_status_duration_skip_and_log_paths() {
+        let task = create_task("sandbox-progress-stages");
+
+        mark_stage_running(&task, SandboxStage::PrepareWorkspace).await;
+        let running = task.snapshot().await;
+        let prepare = running
+            .stages
+            .iter()
+            .find(|stage| stage.stage == SandboxStage::PrepareWorkspace)
+            .unwrap();
+        assert_eq!(prepare.status, StageStatus::Running);
+        assert!(prepare.started_at.is_some());
+
+        mark_stage_success(
+            &task,
+            SandboxStage::PrepareWorkspace,
+            "workspace ready".to_string(),
+        )
+        .await;
+        let success = task.snapshot().await;
+        let prepare = success
+            .stages
+            .iter()
+            .find(|stage| stage.stage == SandboxStage::PrepareWorkspace)
+            .unwrap();
+        assert_eq!(prepare.status, StageStatus::Success);
+        assert!(prepare.duration_ms.is_some());
+        assert_eq!(prepare.summary.as_deref(), Some("workspace ready"));
+
+        mark_stage_running(&task, SandboxStage::PreflightCheck).await;
+        mark_stage_failure(
+            &task,
+            SandboxStage::PreflightCheck,
+            "missing input",
+            Some("PREFLIGHT_MISSING_INPUT".to_string()),
+        )
+        .await;
+        mark_stage_stopped(&task, SandboxStage::StartDaemon, "cancelled").await;
+        skip_following_stages(&task, SandboxStage::StartDaemon).await;
+
+        let failed = task.snapshot().await;
+        let preflight = failed
+            .stages
+            .iter()
+            .find(|stage| stage.stage == SandboxStage::PreflightCheck)
+            .unwrap();
+        assert_eq!(preflight.status, StageStatus::Failed);
+        assert_eq!(
+            preflight.error_code.as_deref(),
+            Some("PREFLIGHT_MISSING_INPUT")
+        );
+        let daemon = failed
+            .stages
+            .iter()
+            .find(|stage| stage.stage == SandboxStage::StartDaemon)
+            .unwrap();
+        assert_eq!(daemon.status, StageStatus::Stopped);
+        for stage in [SandboxStage::RunWpgen, SandboxStage::AnalyseRuntimeOutput] {
+            assert_eq!(
+                failed
+                    .stages
+                    .iter()
+                    .find(|item| item.stage == stage)
+                    .unwrap()
+                    .status,
+                StageStatus::Skipped
+            );
+        }
+
+        let log_path = std::env::temp_dir().join("sandbox-progress-stage.log");
+        set_stage_log_path(&task, SandboxStage::StartDaemon, &log_path, None).await;
+        assert_eq!(
+            task.snapshot()
+                .await
+                .stages
+                .iter()
+                .find(|stage| stage.stage == SandboxStage::StartDaemon)
+                .unwrap()
+                .log_path
+                .as_deref(),
+            Some(log_path.to_string_lossy().as_ref())
+        );
+
+        let future_task = create_task("sandbox-progress-negative-duration");
+        future_task
+            .with_run_mut(|run| {
+                run.stage_mut(SandboxStage::PrepareWorkspace)
+                    .unwrap()
+                    .started_at = Some(Utc::now() + chrono::Duration::seconds(10));
+            })
+            .await;
+        mark_stage_success(
+            &future_task,
+            SandboxStage::PrepareWorkspace,
+            "finished".to_string(),
+        )
+        .await;
+        assert_eq!(
+            future_task
+                .snapshot()
+                .await
+                .stages
+                .iter()
+                .find(|stage| stage.stage == SandboxStage::PrepareWorkspace)
+                .unwrap()
+                .duration_ms,
+            Some(0)
+        );
+    }
+
+    #[tokio::test]
+    async fn run_resources_collect_diagnostics_conclusions_and_finalize_states() {
+        let task = create_task("sandbox-progress-conclusion");
+        let mut resources = RunResources::new(SystemKind::Wparse, RunOptions::default());
+        assert_eq!(resources.system(), SystemKind::Wparse);
+        assert!(resources.workspace().is_err());
+        assert!(resources.workspace_dir().is_none());
+        assert_eq!(resources.metrics().input_count, 0);
+        assert!(resources.take_daemon().is_none());
+        resources.set_daemon_log(PathBuf::from("daemon.log"));
+        assert_eq!(resources.daemon_log(), Some(PathBuf::from("daemon.log")));
+        cleanup_resources(&mut resources).await;
+        apply_conclusion(&task, &mut resources).await;
+        assert!(task.snapshot().await.conclusion.is_none());
+
+        let temp = tempfile::tempdir().expect("create isolated sandbox workspace");
+        let root = temp.path().join("sandbox-task");
+        let workspace = SandboxWorkspace {
+            root: root.clone(),
+            project_dir: root.join("project"),
+            logs_dir: root.join("logs"),
+            source_models_root: root.join("sources/models"),
+            source_infra_root: root.join("sources/infra"),
+            source_connectors_root: root.join("sources/connectors"),
+        };
+        std::fs::create_dir_all(&workspace.project_dir).unwrap();
+        std::fs::create_dir_all(&workspace.logs_dir).unwrap();
+        let diagnostic_log = workspace.logs_dir.join("daemon.log");
+        std::fs::write(
+            &diagnostic_log,
+            "configuration error\naddress already in use\npanic\n",
+        )
+        .unwrap();
+        set_stage_log_path(
+            &task,
+            SandboxStage::StartDaemon,
+            &diagnostic_log,
+            Some(&workspace),
+        )
+        .await;
+        assert_eq!(
+            task.snapshot()
+                .await
+                .stages
+                .iter()
+                .find(|stage| stage.stage == SandboxStage::StartDaemon)
+                .unwrap()
+                .log_path
+                .as_deref(),
+            Some("logs/daemon.log")
+        );
+        task.with_run_mut(|run| {
+            run.stage_mut(SandboxStage::StartDaemon).unwrap().log_path =
+                Some(diagnostic_log.to_string_lossy().to_string());
+        })
+        .await;
+        attach_stage_diagnostics(&task, SandboxStage::StartDaemon, None).await;
+        let diagnostic_snapshot = task.snapshot().await;
+        let hits = &diagnostic_snapshot
+            .stages
+            .iter()
+            .find(|stage| stage.stage == SandboxStage::StartDaemon)
+            .unwrap()
+            .diagnostics;
+        assert!(hits.iter().any(|hit| hit.keyword == "configuration error"));
+        assert!(
+            hits.iter()
+                .any(|hit| hit.keyword == "address already in use")
+        );
+        assert!(hits.iter().any(|hit| hit.keyword == "panic"));
+
+        resources.set_workspace(workspace.clone());
+        assert_eq!(
+            resources.workspace_dir(),
+            Some(workspace.project_dir.clone())
+        );
+        assert!(resources.workspace().is_ok());
+        resources.set_output_checks(vec![
+            OutputFileStatus {
+                relative_path: "data/out_dat/miss.dat".to_string(),
+                is_empty: false,
+                line_count: 2,
+                meaning: "unmatched samples".to_string(),
+                affects_pass: true,
+            },
+            OutputFileStatus {
+                relative_path: "data/out_dat/info.json".to_string(),
+                is_empty: false,
+                line_count: 1,
+                meaning: "advisory output".to_string(),
+                affects_pass: false,
+            },
+        ]);
+        resources.metrics_mut().input_count = 3;
+
+        let hits = vec![
+            DiagnosticHit {
+                keyword: "first".to_string(),
+                suggestion: "check input".to_string(),
+                priority: 10,
+            },
+            DiagnosticHit {
+                keyword: "duplicate".to_string(),
+                suggestion: "check input".to_string(),
+                priority: 20,
+            },
+            DiagnosticHit {
+                keyword: "second".to_string(),
+                suggestion: "check route".to_string(),
+                priority: 30,
+            },
+        ];
+        store_stage_diagnostics(&task, SandboxStage::PreflightCheck, hits).await;
+        apply_conclusion(&task, &mut resources).await;
+        let conclusion = task.snapshot().await.conclusion.unwrap();
+        assert_eq!(conclusion.top_suggestions.len(), 5);
+        assert!(
+            conclusion
+                .top_suggestions
+                .iter()
+                .any(|item| item == "check input")
+        );
+        assert!(
+            conclusion
+                .top_suggestions
+                .iter()
+                .any(|item| item == "check route")
+        );
+        assert_eq!(
+            conclusion
+                .top_suggestions
+                .iter()
+                .filter(|item| *item == "check input")
+                .count(),
+            1
+        );
+        assert_eq!(conclusion.output_file_checks.len(), 2);
+        assert_eq!(
+            conclusion.suspected_files,
+            vec!["data/out_dat/miss.dat".to_string()]
+        );
+        assert_eq!(
+            resources.workspace_dir(),
+            Some(workspace.project_dir.clone())
+        );
+
+        let success_task = create_task("sandbox-progress-success");
+        finalize_run(&success_task, RunEndState::Success).await;
+        let success = success_task.snapshot().await;
+        assert_eq!(success.status, TaskStatus::Success);
+        assert!(success.conclusion.unwrap().passed);
+
+        let failed_task = create_task("sandbox-progress-failed");
+        for _ in 0..2 {
+            finalize_run(
+                &failed_task,
+                RunEndState::Failed {
+                    stage: SandboxStage::RunWpgen,
+                    summary: "wpgen failed".to_string(),
+                },
+            )
+            .await;
+        }
+        let failed = failed_task.snapshot().await;
+        let failed_conclusion = failed.conclusion.unwrap();
+        assert_eq!(failed.status, TaskStatus::Failed);
+        assert_eq!(failed_conclusion.failed_stage, Some(SandboxStage::RunWpgen));
+        assert_eq!(
+            failed_conclusion.top_suggestions,
+            vec!["wpgen failed".to_string()]
+        );
+
+        let stopped_task = create_task("sandbox-progress-stopped");
+        finalize_run(&stopped_task, RunEndState::Stopped).await;
+        let stopped = stopped_task.snapshot().await;
+        assert_eq!(stopped.status, TaskStatus::Stopped);
+        assert!(!stopped.conclusion.unwrap().passed);
+
+        assert_eq!(RunEndState::Success.as_label(), "success");
+        assert_eq!(
+            RunEndState::Failed {
+                stage: SandboxStage::RunWpgen,
+                summary: String::new(),
+            }
+            .as_label(),
+            "failed"
+        );
+        assert_eq!(RunEndState::Stopped.as_label(), "stopped");
+
+        cleanup_resources(&mut resources).await;
+        assert!(resources.workspace_dir().is_none());
+        assert!(resources.take_daemon().is_none());
+        assert_eq!(
+            RunResources::new(SystemKind::WfusionOps, RunOptions::default()).system(),
+            SystemKind::WfusionOps
+        );
+        assert_eq!(
+            StageResult::new(SandboxStage::FinalizeResult).status,
+            StageStatus::Pending
+        );
+    }
+}

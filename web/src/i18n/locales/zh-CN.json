@@ -861,6 +861,7 @@
     "publishNoteLabel": "发布备注",
     "publishNotePlaceholder": "请输入此次发布的备注（可选）",
     "devicesTitle": "各机器发布情况",
+    "deploymentHistory": "部署历史",
     "syncRemote": "同步远端",
     "syncingRemote": "同步中...",
     "syncRemoteSuccess": "远端仓库同步完成",

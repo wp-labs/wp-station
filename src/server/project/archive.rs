@@ -24,7 +24,13 @@ use crate::utils::{ProjectArea, SystemKind, repo_name};
 
 /// 返回归档导入暂存根目录。
 pub(super) fn archive_import_staging_root() -> PathBuf {
-    std::env::temp_dir().join(ARCHIVE_IMPORT_STAGING_DIR)
+    if std::env::var_os("WP_STATION_TEST_WORKSPACE_ROOT").is_some() {
+        crate::utils::system::layout::project_workspace_root()
+            .join("tmp")
+            .join(ARCHIVE_IMPORT_STAGING_DIR)
+    } else {
+        std::env::temp_dir().join(ARCHIVE_IMPORT_STAGING_DIR)
+    }
 }
 
 /// 生成导入任务 ID。

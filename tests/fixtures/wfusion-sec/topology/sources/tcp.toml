@@ -1,0 +1,6 @@
+connect = "tcp_src"
+key = "auth_tcp"
+enable = false
+data_format = "arrow_framed"
+stream_tag = "fixture_event"
+params = { addr = "127.0.0.1", port = 9800, framing = "len" }

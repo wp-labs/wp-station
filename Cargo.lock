@@ -7266,7 +7266,6 @@ dependencies = [
  "git2 0.21.0",
  "serde",
  "serde_json",
- "tempfile",
 ]
 
 [[package]]
@@ -7557,7 +7556,7 @@ dependencies = [
 
 [[package]]
 name = "wp-station"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "actix-files",
  "actix-web",
@@ -7583,7 +7582,6 @@ dependencies = [
  "serde_json",
  "simple-log",
  "small_ctor",
- "sqlx",
  "strum 0.28.0",
  "taplo",
  "tar",
@@ -7626,7 +7624,6 @@ dependencies = [
  "percent-encoding",
  "redis 1.8.5",
  "reqwest",
- "sea-orm",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -7635,7 +7632,6 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
- "wp-station-migrations",
 ]
 
 [[package]]

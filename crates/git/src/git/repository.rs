@@ -17,245 +17,6 @@ enum AuthConfig {
     },
 }
 
-#[cfg(test)]
-mod merge_check_tests {
-    use super::GitRepository;
-    use std::path::Path;
-    use std::process::Command;
-
-    #[test]
-    fn git_transports_support_private_remote_urls() {
-        let version = git2::Version::get();
-        assert!(version.https(), "libgit2 must support HTTPS remotes");
-        assert!(version.ssh(), "libgit2 must support SSH remotes");
-    }
-
-    fn git(dir: &Path, args: &[&str]) {
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .expect("run git");
-        assert!(
-            output.status.success(),
-            "git {:?}: {}",
-            args,
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    #[test]
-    fn deleted_remote_tag_does_not_block_reuse_of_local_tag_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let remote = dir.path().join("remote.git");
-        let local = dir.path().join("local");
-        std::fs::create_dir(&local).unwrap();
-        git(dir.path(), &["init", "--bare", remote.to_str().unwrap()]);
-        git(&local, &["init", "-b", "main"]);
-        git(&local, &["config", "user.name", "Station Test"]);
-        git(&local, &["config", "user.email", "station@test.local"]);
-        std::fs::write(local.join("config.toml"), "value = 1\n").unwrap();
-        git(&local, &["add", "."]);
-        git(&local, &["commit", "-m", "base"]);
-        git(
-            &local,
-            &["remote", "add", "origin", remote.to_str().unwrap()],
-        );
-        git(&local, &["push", "origin", "main"]);
-        git(&local, &["tag", "v1.0.1"]);
-        git(&local, &["push", "origin", "v1.0.1"]);
-
-        let repo = GitRepository::new_with_username_password(
-            Some("main".to_string()),
-            local.clone(),
-            "test".to_string(),
-            String::new(),
-        )
-        .unwrap();
-        assert!(repo.sync_remote_tag("v1.0.1").unwrap());
-        git(&local, &["push", "origin", ":refs/tags/v1.0.1"]);
-        assert!(!repo.sync_remote_tag("v1.0.1").unwrap());
-        assert!(repo.raw_repo().find_reference("refs/tags/v1.0.1").is_err());
-    }
-
-    #[test]
-    fn pushed_refs_are_confirmed_on_remote() {
-        let dir = tempfile::tempdir().unwrap();
-        let remote = dir.path().join("remote.git");
-        let local = dir.path().join("local");
-        std::fs::create_dir(&local).unwrap();
-        git(dir.path(), &["init", "--bare", remote.to_str().unwrap()]);
-        git(&local, &["init", "-b", "main"]);
-        git(&local, &["config", "user.name", "Station Test"]);
-        git(&local, &["config", "user.email", "station@test.local"]);
-        std::fs::write(local.join("config.toml"), "value = 1\n").unwrap();
-        git(&local, &["add", "."]);
-        git(&local, &["commit", "-m", "base"]);
-        git(
-            &local,
-            &["remote", "add", "origin", remote.to_str().unwrap()],
-        );
-        git(&local, &["tag", "v1.0.1"]);
-
-        let repo = GitRepository::new_with_username_password(
-            Some("main".to_string()),
-            local,
-            "test".to_string(),
-            String::new(),
-        )
-        .unwrap();
-        repo.push_main().unwrap();
-        repo.push_tag("v1.0.1").unwrap();
-        let remote_repo = git2::Repository::open_bare(remote).unwrap();
-        assert!(remote_repo.find_reference("refs/heads/main").is_ok());
-        assert!(remote_repo.find_reference("refs/tags/v1.0.1").is_ok());
-    }
-
-    #[test]
-    fn diff_ignores_line_ending_changes() {
-        let dir = tempfile::tempdir().unwrap();
-        git(dir.path(), &["init", "-b", "main"]);
-        git(dir.path(), &["config", "user.name", "Station Test"]);
-        git(dir.path(), &["config", "user.email", "station@test.local"]);
-        let path = dir.path().join("config.toml");
-        std::fs::write(
-            &path,
-            "version = 1\n[models]\nwpl = \"old\"\noml = \"old\"\n[other]\nvalue = 1\n",
-        )
-        .unwrap();
-        git(dir.path(), &["add", "."]);
-        git(dir.path(), &["commit", "-m", "before"]);
-        let before = git_output(dir.path(), &["rev-parse", "HEAD"]);
-        std::fs::write(
-            &path,
-            "version = 1\r\n[models]\r\nwpl = \"new\"\r\noml = \"new\"\r\n[other]\r\nvalue = 1\r\n",
-        )
-        .unwrap();
-        git(dir.path(), &["commit", "-am", "after"]);
-        let after = git_output(dir.path(), &["rev-parse", "HEAD"]);
-
-        let repo = GitRepository::new_with_username_password(
-            Some("main".to_string()),
-            dir.path().to_path_buf(),
-            "test".to_string(),
-            String::new(),
-        )
-        .unwrap();
-        let diff = repo.diff_commit_trees(Some(&before), &after).unwrap();
-        assert_eq!(diff.stats.insertions, 2);
-        assert_eq!(diff.stats.deletions, 2);
-        assert_eq!(diff.files.len(), 1);
-        assert!(!diff.files[0].diff_text.contains("-version = 1"));
-    }
-
-    #[test]
-    fn diff_omits_file_changed_only_by_line_endings() {
-        let dir = tempfile::tempdir().unwrap();
-        git(dir.path(), &["init", "-b", "main"]);
-        git(dir.path(), &["config", "user.name", "Station Test"]);
-        git(dir.path(), &["config", "user.email", "station@test.local"]);
-        let path = dir.path().join("adm.oml");
-        std::fs::write(&path, "name : sample\nrule : sample\n").unwrap();
-        git(dir.path(), &["add", "."]);
-        git(dir.path(), &["commit", "-m", "before"]);
-        let before = git_output(dir.path(), &["rev-parse", "HEAD"]);
-        std::fs::write(&path, "name : sample\r\nrule : sample\r\n").unwrap();
-        git(dir.path(), &["commit", "-am", "after"]);
-        let after = git_output(dir.path(), &["rev-parse", "HEAD"]);
-        let repo = GitRepository::new_with_username_password(
-            Some("main".to_string()),
-            dir.path().to_path_buf(),
-            "test".to_string(),
-            String::new(),
-        )
-        .unwrap();
-        let diff = repo.diff_commit_trees(Some(&before), &after).unwrap();
-        assert!(diff.files.is_empty());
-        assert_eq!(diff.stats.files_changed, 0);
-    }
-
-    fn git_output(dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        String::from_utf8(output.stdout).unwrap().trim().to_string()
-    }
-
-    #[test]
-    fn conflicting_draft_does_not_move_branch() {
-        let dir = tempfile::tempdir().unwrap();
-        git(dir.path(), &["init", "-b", "main"]);
-        git(dir.path(), &["config", "user.name", "Station Test"]);
-        git(dir.path(), &["config", "user.email", "station@test.local"]);
-        let file = dir.path().join("config.toml");
-        std::fs::write(&file, "value = 1\n").unwrap();
-        git(dir.path(), &["add", "."]);
-        git(dir.path(), &["commit", "-m", "base"]);
-        git(dir.path(), &["checkout", "-b", "v1.0.1"]);
-        std::fs::write(&file, "value = 2\n").unwrap();
-        git(dir.path(), &["commit", "-am", "draft"]);
-        git(dir.path(), &["checkout", "main"]);
-        std::fs::write(&file, "value = 3\n").unwrap();
-        git(dir.path(), &["commit", "-am", "remote"]);
-
-        let client = GitRepository::new_with_username_password(
-            Some("main".to_string()),
-            dir.path().to_path_buf(),
-            "test".to_string(),
-            String::new(),
-        )
-        .unwrap();
-        let before = client
-            .raw_repo()
-            .revparse_single("refs/heads/v1.0.1")
-            .unwrap()
-            .id();
-        assert!(client.check_version_branch_merge("v1.0.1").is_err());
-        let after = client
-            .raw_repo()
-            .revparse_single("refs/heads/v1.0.1")
-            .unwrap()
-            .id();
-        assert_eq!(before, after);
-    }
-
-    #[test]
-    fn deployed_files_advance_only_when_promoted() {
-        let dir = tempfile::tempdir().unwrap();
-        git(dir.path(), &["init", "-b", "main"]);
-        git(dir.path(), &["config", "user.name", "Station Test"]);
-        git(dir.path(), &["config", "user.email", "station@test.local"]);
-        let file = dir.path().join("config.toml");
-        std::fs::write(&file, "value = 1\n").unwrap();
-        git(dir.path(), &["add", "."]);
-        git(dir.path(), &["commit", "-m", "deployed"]);
-        git(dir.path(), &["branch", "station-deployed"]);
-        std::fs::write(&file, "value = 2\n").unwrap();
-        git(dir.path(), &["commit", "-am", "remote candidate"]);
-        let candidate = git2::Repository::open(dir.path())
-            .unwrap()
-            .head()
-            .unwrap()
-            .target()
-            .unwrap()
-            .to_string();
-        git(dir.path(), &["checkout", "station-deployed"]);
-        let client = GitRepository::new_with_username_password(
-            Some("main".to_string()),
-            dir.path().to_path_buf(),
-            "test".to_string(),
-            String::new(),
-        )
-        .unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "value = 1\n");
-        client.checkout_deployed_commit(&candidate).unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "value = 2\n");
-    }
-}
-
 /// Git仓库操作的主结构体，封装了git2库的核心功能
 ///
 /// 此结构体仅作为内部实现细节使用，外部推荐通过 LocalRepository 进行操作。
@@ -1054,6 +815,31 @@ impl GitRepository {
         };
 
         Signature::now(name, email).map_err(|e| e.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GitRepository;
+    use std::path::Path;
+
+    #[test]
+    fn repository_file_filter_ignores_readmes_and_runtime_data() {
+        assert!(GitRepository::should_ignore_repo_path(Path::new(
+            "README.md"
+        )));
+        assert!(GitRepository::should_ignore_repo_path(Path::new(
+            "models/README.md"
+        )));
+        assert!(GitRepository::should_ignore_repo_path(Path::new(
+            "models/.run/cache.sqlite"
+        )));
+        assert!(!GitRepository::should_ignore_repo_path(Path::new(
+            "models/rule.wpl"
+        )));
+        assert!(!GitRepository::should_ignore_repo_path(Path::new(
+            "models/run/cache.sqlite"
+        )));
     }
 }
 

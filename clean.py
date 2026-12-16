@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 clean.py — 清理开发环境（本地用）
-  1. 删除 tmp 和四个远端仓库的本地 clone
+  1. 删除 tmp、coverage 报告和四个远端仓库的本地 clone
   2. 清空数据库（PostgreSQL 删除表，SQLite 删除数据库文件）
 
 不会删除任何远端 Git 仓库。Station 通过 Git transport 使用 Gitea/CNB，远端仓库不属于本机清理范围。
@@ -29,6 +29,7 @@ DB_PASS     = "123456"
 
 LOCAL_DIRS = [
     "tmp",
+    "coverage",
     # Station 直接克隆四个远端 Git 仓库到这里；只删本地工作副本，不触碰远端。
     "git_repos",
 ]

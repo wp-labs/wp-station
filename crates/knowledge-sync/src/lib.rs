@@ -984,3 +984,20 @@ fn quote_literal(value: &str) -> String {
 fn quote_identifier(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::open_run_store;
+
+    #[tokio::test]
+    async fn opens_an_in_memory_station_run_store() {
+        let store = open_run_store("sqlite::memory:")
+            .await
+            .expect("open isolated in-memory run store");
+        let value: i64 = sqlx::query_scalar("SELECT 42")
+            .fetch_one(&store)
+            .await
+            .expect("query isolated in-memory run store");
+        assert_eq!(value, 42);
+    }
+}

@@ -281,6 +281,7 @@ pub(super) fn build_device_detail(
         status: target.status.clone(),
         operation: target.operation.clone(),
         attempt_no: target.attempt_no,
+        created_at: format_beijing_time(target.created_at),
         client_version,
         config_version: target.current_config_version.clone(),
         target_config_version: target.target_config_version.clone(),
@@ -291,4 +292,258 @@ pub(super) fn build_device_detail(
         response_summary: target.response_summary.clone(),
         last_seen_at,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Duration, Utc};
+
+    fn release(id: i32, status: &str, group: &str) -> Release {
+        let now = Utc::now();
+        Release {
+            id,
+            system: "wparse".to_string(),
+            version: format!("v1.0.{id}"),
+            release_group: group.to_string(),
+            status: status.to_string(),
+            pipeline: None,
+            created_by: None,
+            stages: None,
+            error_message: None,
+            created_at: now,
+            updated_at: now,
+            published_at: None,
+        }
+    }
+
+    fn target(group: &str, status: &str, operation: &str) -> ReleaseTarget {
+        let now = Utc::now();
+        ReleaseTarget {
+            id: 1,
+            release_id: 1,
+            device_id: 7,
+            release_group: group.to_string(),
+            status: status.to_string(),
+            stage_trace: None,
+            remote_job_id: None,
+            rollback_job_id: None,
+            current_config_version: Some("v1.0.0".to_string()),
+            target_config_version: "v1.1.0".to_string(),
+            client_version: Some("2.0.0".to_string()),
+            error_message: None,
+            next_poll_at: None,
+            poll_attempts: 0,
+            attempt_no: 1,
+            operation: operation.to_string(),
+            previous_group_version: None,
+            request_summary: None,
+            response_status: None,
+            response_summary: None,
+            created_at: now,
+            updated_at: now,
+            completed_at: None,
+        }
+    }
+
+    fn detail(group: &str, status: &str, operation: &str) -> ReleaseDeviceDetail {
+        build_device_detail(&target(group, status, operation), None).expect("build target detail")
+    }
+
+    fn stage_status<'a>(stages: &'a [StageSnapshot], label: &str) -> &'a str {
+        stages
+            .iter()
+            .find(|stage| stage.label == label)
+            .expect("stage exists")
+            .status
+            .as_str()
+    }
+
+    #[test]
+    fn stage_summary_and_trace_helpers_cover_status_fallbacks() {
+        for (status, expected) in [
+            (ReleaseStatus::PASS, "pass"),
+            (ReleaseStatus::FAIL, "fail"),
+            (ReleaseStatus::PARTIAL_FAIL, "fail"),
+            (ReleaseStatus::RUNNING, "running"),
+            (ReleaseStatus::WAIT, "pending"),
+            (ReleaseStatus::INIT, "pending"),
+        ] {
+            let summary = stage_summary_for_release(&status, "models");
+            assert_eq!(summary.len(), 2);
+            assert_eq!(summary[0].status, "pass");
+            assert_eq!(summary[0].detail.as_deref(), Some("最近一次沙盒验证已通过"));
+            assert_eq!(summary[1].status, expected);
+            assert_eq!(stage_summary_for_status(&status)[0].status, expected);
+        }
+
+        assert_eq!(
+            stage_summary_for_release(&ReleaseStatus::PASS, "infra")[1].label,
+            publish_label("infra")
+        );
+        let default = default_target_stage_trace();
+        assert_eq!(default.len(), 3);
+        assert_eq!(default[0].status, "pass");
+        assert_eq!(default[1].status, "pending");
+        let rollback = rollback_target_stage_trace();
+        assert_eq!(rollback[0].detail.as_deref(), Some("开启回滚流程"));
+        assert_eq!(rollback[1].detail.as_deref(), Some("重新推送旧版本配置"));
+
+        let serialized = serialize_stage_summary(&default);
+        let trace = serialize_stage_trace(&default);
+        assert_eq!(serialized, trace);
+        assert_eq!(parse_stage_trace(Some(&trace)).len(), 3);
+        assert_eq!(parse_stage_trace(None).len(), 3);
+        assert_eq!(parse_stage_trace(Some("not-json")).len(), 3);
+        assert!(parse_stage_trace(Some("[]")).is_empty());
+
+        for (ready, status, expected_sandbox, expected_publish) in [
+            (false, ReleaseStatus::PASS, "pending", "pass"),
+            (true, ReleaseStatus::FAIL, "pass", "fail"),
+            (true, ReleaseStatus::PARTIAL_FAIL, "pass", "fail"),
+            (false, ReleaseStatus::RUNNING, "pending", "running"),
+            (true, ReleaseStatus::WAIT, "pass", "running"),
+            (false, ReleaseStatus::WAIT, "pending", "pending"),
+            (false, ReleaseStatus::INIT, "pending", "pending"),
+        ] {
+            let stages = build_release_summary_stages(ready, &status, "models");
+            assert_eq!(stage_status(&stages, "沙盒"), expected_sandbox);
+            assert_eq!(
+                stage_status(&stages, publish_label("models")),
+                expected_publish
+            );
+        }
+
+        assert!(matches!(
+            parse_release_status(&release(1, "PASS", "models")),
+            Ok(ReleaseStatus::PASS)
+        ));
+        assert!(matches!(
+            parse_release_status(&release(1, "BROKEN", "models")),
+            Err(AppError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn restore_summary_handles_phases_group_scopes_and_target_outcomes() {
+        let empty = Vec::new();
+        let queued = build_restore_summary_stages("queued", "queued", "all", &empty);
+        assert_eq!(queued.len(), 4);
+        assert_eq!(stage_status(&queued, "拉取历史副本"), "pending");
+        assert_eq!(stage_status(&queued, "发布还原 Git"), "pending");
+        assert_eq!(stage_status(&queued, "发布还原规则配置"), "pending");
+
+        let preparing = build_restore_summary_stages("running", "preparing", "all", &empty);
+        assert_eq!(stage_status(&preparing, "拉取历史副本"), "running");
+        assert_eq!(stage_status(&preparing, "发布还原 Git"), "running");
+
+        let prepare_failed = build_restore_summary_stages("fail", "prepare_failed", "all", &empty);
+        assert_eq!(stage_status(&prepare_failed, "拉取历史副本"), "fail");
+        assert_eq!(stage_status(&prepare_failed, "发布还原 Git"), "fail");
+        assert_eq!(stage_status(&prepare_failed, "发布还原设施配置"), "fail");
+
+        let models_running =
+            build_restore_summary_stages("running", "models_running", "models", &empty);
+        assert_eq!(models_running.len(), 3);
+        assert_eq!(stage_status(&models_running, "发布还原规则配置"), "running");
+        let infra_running =
+            build_restore_summary_stages("running", "infra_running", "infra", &empty);
+        assert_eq!(infra_running.len(), 3);
+        assert_eq!(stage_status(&infra_running, "发布还原设施配置"), "running");
+        let infra_after_models =
+            build_restore_summary_stages("running", "infra_running", "all", &empty);
+        assert_eq!(
+            stage_status(&infra_after_models, "发布还原规则配置"),
+            "pass"
+        );
+        assert_eq!(
+            stage_status(&infra_after_models, "发布还原设施配置"),
+            "running"
+        );
+
+        let passed = build_restore_summary_stages("pass", "completed", "all", &empty);
+        assert_eq!(stage_status(&passed, "发布还原规则配置"), "pass");
+        assert_eq!(stage_status(&passed, "发布还原设施配置"), "pass");
+        let failed = build_restore_summary_stages("rollback_failed", "completed", "all", &empty);
+        assert_eq!(stage_status(&failed, "发布还原规则配置"), "fail");
+        assert_eq!(stage_status(&failed, "发布还原设施配置"), "fail");
+
+        let targets = vec![
+            detail("models", "SUCCESS", "publish"),
+            detail("models", "ROLLED_BACK", "rollback"),
+            detail("infra", "QUEUED", "publish"),
+        ];
+        let partially_done =
+            build_restore_summary_stages("running", "infra_running", "all", &targets);
+        assert_eq!(stage_status(&partially_done, "发布还原规则配置"), "pass");
+        assert_eq!(stage_status(&partially_done, "发布还原设施配置"), "running");
+
+        let failed_target = detail("models", "FAIL", "publish");
+        let target_failed =
+            build_restore_summary_stages("running", "models_running", "models", &[failed_target]);
+        assert_eq!(stage_status(&target_failed, "发布还原规则配置"), "fail");
+        let compensation = build_restore_summary_stages(
+            "pass",
+            "completed",
+            "models",
+            &[detail("models", "SUCCESS", "compensate")],
+        );
+        assert_eq!(stage_status(&compensation, "发布还原规则配置"), "fail");
+
+        let all_success = build_restore_summary_stages(
+            "fail",
+            "completed",
+            "all",
+            &[
+                detail("models", "SUCCESS", "publish"),
+                detail("infra", "ROLLED_BACK", "rollback"),
+            ],
+        );
+        assert_eq!(stage_status(&all_success, "发布还原规则配置"), "pass");
+        assert_eq!(stage_status(&all_success, "发布还原设施配置"), "pass");
+        let promoting = build_restore_summary_stages("running", "promote_pending", "all", &empty);
+        assert_eq!(stage_status(&promoting, "发布还原 Git"), "running");
+        assert_eq!(stage_status(&promoting, "发布还原规则配置"), "pass");
+    }
+
+    #[test]
+    fn device_detail_uses_device_data_or_safe_fallbacks() {
+        let mut target = target("models", "SUCCESS", "publish");
+        target.stage_trace = Some("invalid".to_string());
+        target.updated_at = Utc::now();
+        let device = crate::db::Device {
+            id: target.device_id,
+            system: "wparse".to_string(),
+            name: Some("edge-1".to_string()),
+            ip: "192.0.2.5".to_string(),
+            port: 19090,
+            remark: None,
+            status: "active".to_string(),
+            token: "encrypted".to_string(),
+            client_version: Some("2.5.0".to_string()),
+            config_version: Some("v1.0.0".to_string()),
+            health_error: None,
+            last_release_id: None,
+            last_seen_at: Some(Utc::now() - Duration::seconds(1)),
+            created_at: Utc::now() - Duration::days(1),
+            updated_at: Utc::now(),
+        };
+
+        let with_device = build_device_detail(&target, Some(&device)).expect("build device detail");
+        assert_eq!(with_device.device_name.as_deref(), Some("edge-1"));
+        assert_eq!(with_device.ip, "192.0.2.5");
+        assert_eq!(with_device.port, 19090);
+        assert_eq!(with_device.client_version.as_deref(), Some("2.5.0"));
+        assert_eq!(with_device.config_version.as_deref(), Some("v1.0.0"));
+        assert!(with_device.last_seen_at.is_some());
+        assert_eq!(with_device.stage_trace.len(), 3);
+
+        let without_device = build_device_detail(&target, None).expect("build fallback detail");
+        assert_eq!(without_device.device_name, None);
+        assert_eq!(without_device.ip, "-");
+        assert_eq!(without_device.port, 0);
+        assert_eq!(without_device.client_version, None);
+        assert_eq!(without_device.config_version.as_deref(), Some("v1.0.0"));
+        assert!(without_device.last_seen_at.is_some());
+    }
 }

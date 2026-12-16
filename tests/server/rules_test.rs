@@ -383,7 +383,7 @@ async fn test_validate_rule_logic_uses_unsaved_wpl_content_in_temp_dir() {
     .await
     .expect("validate unsaved content");
 
-    assert!(response.valid);
+    assert!(response.valid, "validation failed: {:?}", response.message);
 
     let (saved_content, _) = read_rule_content(&test_project_layout(), RuleType::Wpl, &file)
         .expect("read persisted wpl parse")

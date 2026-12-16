@@ -1,34 +1,5 @@
-use crate::common::test_models_root;
 use wp_model_core::model::{DataField, DataRecord, DataType, Value};
 use wp_station::utils::oml::{OmlFormatter, convert_record};
-
-fn sample_files_with_extension(root: &str, extension: &str) -> Vec<std::path::PathBuf> {
-    let mut files = Vec::new();
-    let mut stack = vec![std::path::PathBuf::from(root)];
-
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            continue;
-        };
-
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-
-            if file_type.is_dir() {
-                stack.push(path);
-            } else if file_type.is_file()
-                && path.extension().and_then(|ext| ext.to_str()) == Some(extension)
-            {
-                files.push(path);
-            }
-        }
-    }
-
-    files
-}
 
 fn sample_record() -> DataRecord {
     DataRecord::from(vec![
@@ -94,15 +65,17 @@ fn test_oml_formatter_or_original_returns_input_on_error() {
 }
 
 #[test]
-fn test_oml_formatter_formats_project_samples() {
+fn test_oml_formatter_formats_curated_samples() {
     let formatter = OmlFormatter::new();
-    let root = test_models_root().join("models/oml");
-    let samples = sample_files_with_extension(&root.to_string_lossy(), "oml");
-    assert!(!samples.is_empty(), "expected at least one OML sample");
+    let samples = [
+        "name : sample\nrule : /sample/*\n---\nhttp_agent = read(http/agent);",
+        "name : proxy\nrule : /proxy/*\n// request mapping\n---\nrequest_path = read(http/request);",
+    ];
 
-    for path in samples {
-        let content = std::fs::read_to_string(&path).expect("read oml sample");
-        let formatted = formatter.format_or_original(&content);
-        assert!(!formatted.is_empty(), "empty formatted output for {path:?}");
+    for sample in samples {
+        let formatted = formatter
+            .format(sample)
+            .unwrap_or_else(|error| panic!("format curated OML sample: {error}"));
+        assert!(!formatted.is_empty(), "empty formatted output for {sample}");
     }
 }

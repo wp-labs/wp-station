@@ -11,15 +11,16 @@ run_step() {
   echo "$message"
   if "$@"; then
     return 0
+  else
+    local code=$?
   fi
-  local code=$?
   echo "❌ ${message} 失败，退出码 ${code}"
   exit "$code"
 }
 
-# 1. 运行测试并生成 HTML 报告和文本摘要 (只运行集成测试)
+# 1. 运行工作区内的 crate 单测和集成测试，并生成 HTML 报告。
 run_step "📊 生成覆盖率报告..." \
-  cargo llvm-cov --html --test mod -- --test-threads=1
+  cargo llvm-cov --workspace --html -- --test-threads=1
 
 # 3. 移动 HTML 报告到根目录
 run_step "📁 整理报告文件..." bash -c 'rm -rf coverage && mv target/llvm-cov/html coverage'

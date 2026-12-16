@@ -161,3 +161,46 @@ pub(super) fn apply_stage_updates(raw: Option<&str>, updates: Vec<StageUpdate<'_
     }
     serialize_stage_trace(&stages)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage_updates_apply_to_matching_stage_and_keep_other_stages() {
+        let raw = r#"[
+            {"label":"准备","status":"running","detail":null},
+            {"label":"调用客户端","status":"pending","detail":null}
+        ]"#;
+
+        let updated = apply_stage_updates(
+            Some(raw),
+            vec![StageUpdate::new(
+                "调用客户端",
+                "fail",
+                Some("客户端拒绝请求".to_string()),
+            )],
+        );
+        let stages: Vec<crate::server::release::StageSnapshot> =
+            serde_json::from_str(&updated).unwrap();
+
+        assert_eq!(stages[0].status, "running");
+        assert_eq!(stages[1].status, "fail");
+        assert_eq!(stages[1].detail.as_deref(), Some("客户端拒绝请求"));
+    }
+
+    #[test]
+    fn stage_updates_fall_back_to_default_trace_and_ignore_unknown_labels() {
+        let updated = apply_stage_updates(
+            Some("not-json"),
+            vec![StageUpdate::new("missing", "fail", None)],
+        );
+        let stages: Vec<crate::server::release::StageSnapshot> =
+            serde_json::from_str(&updated).unwrap();
+
+        assert_eq!(stages.len(), 3);
+        assert_eq!(stages[0].label, "准备");
+        assert_eq!(stages[0].status, "pass");
+        assert_eq!(stages[1].status, "pending");
+    }
+}

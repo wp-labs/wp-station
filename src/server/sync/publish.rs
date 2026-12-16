@@ -175,25 +175,30 @@ async fn push_and_tag_release_internal(
                 .ok_or_else(|| AppError::validation("草稿缺少远端提交快照，请先同步远端"))?;
             if source.phase == "TAG_PUSHED" {
                 let repo = client.open(&path).map_err(AppError::git)?;
-                if repo
+                if !repo
                     .raw_repo()
                     .sync_remote_tag(version)
                     .map_err(AppError::git)?
                 {
-                    let local_tag_commit = repo
-                        .raw_repo()
-                        .raw_repo()
-                        .revparse_single(&format!("refs/tags/{version}^{{commit}}"))
-                        .map_err(AppError::git)?
-                        .id()
-                        .to_string();
-                    if source.tag_sha.as_deref() != Some(local_tag_commit.as_str()) {
-                        return Err(AppError::validation(format!(
-                            "仓库 {alias} 的远端 tag {version} 与发布记录不一致"
-                        )));
-                    }
-                    continue;
+                    return Err(AppError::validation(format!(
+                        "仓库 {alias} 的历史版本 tag {version} 已从远端删除，无法直接重新部署"
+                    )));
                 }
+                let tag_commit = repo
+                    .raw_repo()
+                    .raw_repo()
+                    .revparse_single(&format!("refs/tags/{version}^{{commit}}"))
+                    .map_err(AppError::git)?
+                    .id()
+                    .to_string();
+                if source.tag_sha.as_deref() != Some(tag_commit.as_str())
+                    || source.final_main_sha.as_deref() != Some(tag_commit.as_str())
+                {
+                    return Err(AppError::validation(format!(
+                        "仓库 {alias} 的远端 tag {version} 与发布记录中的提交不一致"
+                    )));
+                }
+                continue;
             }
             pending.push((path, label, alias));
         }
@@ -291,7 +296,7 @@ async fn push_and_tag_release_internal(
         }
     }
 
-    if let Err(error) = super::setup::prepare_release_branch(system, version).await {
+    if let Err(error) = super::setup::prepare_release_branch(system, version, groups).await {
         for (_, _, alias) in &repositories {
             record_git_target_failure(release_id, alias, &error, None, None).await;
         }

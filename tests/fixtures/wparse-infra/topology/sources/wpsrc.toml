@@ -1,0 +1,10 @@
+[[sources]]
+key = "gen_udp"
+enable = false
+connect = "syslog_udp_src"
+
+[sources.params]
+addr = "127.0.0.1"
+port = 31600
+protocol = "udp"
+header_mode = "keep"

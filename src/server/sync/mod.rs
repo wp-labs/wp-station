@@ -100,6 +100,17 @@ pub async fn promote_local_deployed_worktree(
             },
         )?;
         let repo = client.open(path).map_err(AppError::git)?;
+        let current_branch_sha = repo
+            .raw_repo()
+            .raw_repo()
+            .find_reference(&format!("refs/heads/{}", client.branch()))
+            .and_then(|reference| reference.peel_to_commit())
+            .map_err(AppError::git)?
+            .id()
+            .to_string();
+        if current_branch_sha != sha {
+            continue;
+        }
         if repo
             .status()
             .map_err(AppError::git)?

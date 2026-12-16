@@ -1,0 +1,10 @@
+[[connectors]]
+id = "syslog_udp_src"
+type = "syslog"
+allow_override = ["addr", "port", "protocol", "header_mode"]
+
+[connectors.params]
+addr = "127.0.0.1"
+port = 1514
+protocol = "udp"
+header_mode = "skip"

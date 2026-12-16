@@ -1,0 +1,20 @@
+version = "1.0"
+robust = "normal"
+
+[models]
+wpl = "./models/wpl"
+oml = "./models/oml"
+
+[topology]
+sources = "./topology/sources"
+sinks = "./topology/sinks"
+
+[performance]
+rate_limit_rps = 0
+parse_workers = 1
+
+[admin_api]
+enabled = false
+
+[project_remote]
+enabled = false

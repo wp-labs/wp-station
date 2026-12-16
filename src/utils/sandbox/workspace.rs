@@ -16,7 +16,7 @@ use crate::constants::sandbox::{
     WFUSION_RUNTIME_SOURCE_KEY, WFUSION_RUNTIME_TCP_PORT,
 };
 use crate::error::AppError;
-use crate::server::{FileOverride, Setting, sandbox::OutputFileStatus};
+use crate::server::{FileOverride, sandbox::OutputFileStatus};
 use crate::utils::{SystemKind, compose_repo_layout_into, layout_for_system};
 
 /// 管理沙盒运行时的临时项目目录与日志目录。
@@ -45,7 +45,7 @@ impl SandboxWorkspace {
         system: SystemKind,
         overrides: &[FileOverride],
     ) -> Result<Self, AppError> {
-        let workspace_root = Setting::workspace_root().clone();
+        let workspace_root = crate::utils::system::layout::project_workspace_root();
         let base_dir = workspace_root.join("tmp").join("sandbox").join(task_id);
         if base_dir.exists() {
             fs::remove_dir_all(&base_dir).map_err(AppError::internal)?;
@@ -1331,7 +1331,7 @@ fn validate_override_path(path_str: &str) -> Result<(), AppError> {
 
 /// 将路径转换为相对于工作区根目录的路径，超出根目录时返回 None。
 fn relative_to_workspace_root(path: &Path) -> Option<PathBuf> {
-    path.strip_prefix(Setting::workspace_root())
+    path.strip_prefix(crate::utils::system::layout::project_workspace_root())
         .map(|p| p.to_path_buf())
         .ok()
 }

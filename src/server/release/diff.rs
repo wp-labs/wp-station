@@ -452,3 +452,110 @@ fn diff_stats_from_files(files: &[ReleaseDiffFileInfo]) -> DiffStats {
 
     stats
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git_file(path: &str, old_path: Option<&str>) -> wp_git::FileDiffInfo {
+        wp_git::FileDiffInfo {
+            file_path: path.to_string(),
+            old_path: old_path.map(str::to_string),
+            change_type: "modify".to_string(),
+            diff_text: String::new(),
+        }
+    }
+
+    fn release_file(path: &str, old_path: Option<&str>, diff: &str) -> ReleaseDiffFileInfo {
+        ReleaseDiffFileInfo {
+            release_group: "models".to_string(),
+            file_path: path.to_string(),
+            old_path: old_path.map(str::to_string),
+            change_type: "modify".to_string(),
+            diff_text: diff.to_string(),
+        }
+    }
+
+    #[test]
+    fn normalizes_release_diff_page_size() {
+        assert_eq!(normalize_release_diff_window(7, 0), (7, 10));
+        assert_eq!(normalize_release_diff_window(2, 12), (2, 12));
+        assert_eq!(normalize_release_diff_window(0, 500), (0, 50));
+    }
+
+    #[test]
+    fn filters_wfusion_files_by_current_and_previous_path() {
+        let files = vec![
+            git_file("models/rules/a.yml", None),
+            git_file("topology/sinks/a.yml", None),
+            git_file("models/rules/new.yml", Some("topology/sinks/old.yml")),
+            git_file("docs/readme.md", None),
+        ];
+
+        let models = filter_workspace_group_files(
+            files.clone(),
+            SystemKind::WfusionSec,
+            ReleaseGroup::Models,
+        );
+        assert_eq!(models.len(), 2);
+        assert!(
+            models
+                .iter()
+                .any(|file| file.file_path == "models/rules/a.yml")
+        );
+        assert!(
+            models
+                .iter()
+                .any(|file| file.old_path.as_deref() == Some("topology/sinks/old.yml"))
+        );
+
+        let infra = filter_workspace_group_files(
+            files.clone(),
+            SystemKind::WfusionSec,
+            ReleaseGroup::Infra,
+        );
+        assert_eq!(infra.len(), 2);
+        assert!(
+            infra
+                .iter()
+                .any(|file| file.file_path == "topology/sinks/a.yml")
+        );
+
+        let wparse =
+            filter_workspace_group_files(files.clone(), SystemKind::Wparse, ReleaseGroup::Models);
+        assert_eq!(wparse.len(), files.len());
+    }
+
+    #[test]
+    fn removes_readmes_and_runtime_files_from_release_diff() {
+        assert!(should_ignore_release_diff_path("README.md"));
+        assert!(should_ignore_release_diff_path("models/readme.MD"));
+        assert!(should_ignore_release_diff_path("models/.run/output.json"));
+        assert!(!should_ignore_release_diff_path("models/rules/a.yml"));
+
+        let filtered = filter_release_diff_files(vec![
+            git_file("models/rules/keep.yml", None),
+            git_file("README.md", None),
+            git_file("models/rules/new.yml", Some(".run/old.yml")),
+            git_file("models/.run/out.json", Some("models/rules/old.yml")),
+        ]);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].file_path, "models/rules/keep.yml");
+    }
+
+    #[test]
+    fn counts_changed_files_and_added_or_removed_diff_lines() {
+        let files = vec![
+            release_file(
+                "models/rules/a.yml",
+                None,
+                "--- before\n+++ after\n-old\n+new\n context\n+another\n",
+            ),
+            release_file("models/rules/b.yml", None, "-gone\n+added\n"),
+        ];
+        let stats = diff_stats_from_files(&files);
+        assert_eq!(stats.files_changed, 2);
+        assert_eq!(stats.insertions, 3);
+        assert_eq!(stats.deletions, 2);
+    }
+}

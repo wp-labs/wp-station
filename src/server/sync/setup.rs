@@ -494,15 +494,28 @@ pub fn spawn_git_remote_sync_task() {
     });
 }
 
-/// 为指定系统的当前草稿准备并切换所有关联仓库的版本分支。
+/// 只为本次发布涉及的仓库准备版本分支，避免改写其他分组的草稿快照。
 pub(super) async fn prepare_release_branch(
     system: SystemKind,
     version: &str,
+    groups: &[ReleaseGroup],
 ) -> Result<(), AppError> {
     let setting = Setting::load();
     for spec in configured_repositories(&setting)
         .into_iter()
-        .filter(|spec| spec.system == system)
+        .filter(|spec| {
+            if spec.system != system {
+                return false;
+            }
+            system.is_wfusion()
+                || groups.iter().any(|group| {
+                    matches!(
+                        (group, spec.area),
+                        (ReleaseGroup::Models, ProjectArea::Models)
+                            | (ReleaseGroup::Infra, ProjectArea::Infra)
+                    )
+                })
+        })
     {
         let client =
             super::build_git_client_for_version_area(&setting, system, spec.area, version)?;

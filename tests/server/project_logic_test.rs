@@ -328,6 +328,10 @@ async fn test_import_project_archive_supports_models_only_directory() {
     let source_dir = legacy_import_dir("archive-models-only");
     copy_dir(test_models_root().join("models"), source_dir.join("models"));
     write_file(
+        source_dir.join("models/wpl/archive_fixture/parse.wpl"),
+        "package archive_fixture { rule sample { ( chars:message ) } }",
+    );
+    write_file(
         source_dir.join("models/archive-only.txt"),
         "archive models only",
     );
@@ -516,7 +520,7 @@ async fn test_export_wfusion_project_archive_uses_flat_root_directories() {
 
     let timestamp = archive
         .file_name
-        .strip_prefix("wfusion-")
+        .strip_prefix("wfusion-sec-")
         .and_then(|name| name.strip_suffix(".tar.gz"))
         .expect("wfusion archive should use the wfusion timestamp name");
     assert!(timestamp.parse::<i64>().is_ok());

@@ -15,7 +15,7 @@ use strum::{AsRefStr, Display, EnumString};
 /// 测试进程可通过该变量将项目仓库重定向到隔离目录，避免集成测试改写真实仓库。
 const TEST_WORKSPACE_ROOT_ENV: &str = "WP_STATION_TEST_WORKSPACE_ROOT";
 
-fn project_workspace_root() -> PathBuf {
+pub(crate) fn project_workspace_root() -> PathBuf {
     std::env::var_os(TEST_WORKSPACE_ROOT_ENV)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)

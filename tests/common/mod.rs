@@ -1,144 +1,361 @@
 use rand::RngExt;
-use sea_orm::ConnectionTrait;
+use std::cell::RefCell;
+use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::OnceLock;
-use tokio::sync::OnceCell;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use tempfile::TempDir;
 use wp_station::db::get_pool;
-use wp_station::server::RepoLayout;
+use wp_station::init_pool;
+use wp_station::server::{DatabaseConf, RepoLayout};
 use wp_station::utils::{SystemKind, layout_for_system};
-use wp_station::{Setting, init_pool};
 
-static SETTINGS: OnceCell<Setting> = OnceCell::const_new();
-static MIGRATIONS_DONE: OnceCell<()> = OnceCell::const_new();
-static TEST_BASE_ROOT: OnceLock<PathBuf> = OnceLock::new();
+static TEST_CONTEXT_LOCK: Mutex<()> = Mutex::new(());
 
-fn init_test_environment() {
-    TEST_BASE_ROOT.get_or_init(|| {
-        let base = std::env::temp_dir().join(format!("wp-station-tests-{}", std::process::id()));
-        let sqlite_db = base.join("station-test.db");
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).expect("failed to create test workspace root");
-        std::fs::File::create(&sqlite_db).expect("failed to create test sqlite database file");
-        let remotes = base.join("remotes");
-        fs::create_dir_all(&remotes).expect("create test remote directory");
-        for name in [
-            "wparse-models",
-            "wparse-infra",
-            "wfusion-sec",
-            "wfusion-ops",
-        ] {
-            let remote = remotes.join(format!("{name}.git"));
-            let seed = base.join("seed").join(name);
-            fs::create_dir_all(&seed).expect("create seed repository directory");
-            run_git(&remotes, &["init", "--bare", remote.to_str().unwrap()]);
-            run_git(&remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-            run_git(&seed, &["init", "-b", "main"]);
-            run_git(&seed, &["config", "user.name", "Station Test"]);
-            run_git(&seed, &["config", "user.email", "station@test.local"]);
-            fs::write(seed.join("README.md"), "Test repository\n").expect("write seed file");
-            run_git(&seed, &["add", "."]);
-            run_git(&seed, &["commit", "-m", "test baseline"]);
-            run_git(
-                &seed,
-                &["remote", "add", "origin", remote.to_str().unwrap()],
-            );
-            run_git(&seed, &["push", "origin", "main"]);
-        }
-        unsafe {
-            std::env::set_var(
-                "WP_STATION__DATABASE__URL",
-                format!("sqlite://{}", sqlite_db.display()),
-            );
-            std::env::set_var("WP_STATION__DATABASE__MAX_CONNECTIONS", "1");
-            std::env::set_var("WP_STATION__DATABASE__MIN_CONNECTIONS", "1");
-            std::env::set_var("WARP_STATION_SKIP_GITEA", "1");
-            std::env::set_var("WARP_STATION_SKIP_RULE_CHECK", "1");
-            std::env::set_var("WARP_STATION_SKIP_SANDBOX", "1");
-            std::env::set_var("WP_STATION_TEST_WORKSPACE_ROOT", &base);
-            for (key, name) in [
-                ("WP_STATION__GIT__WPARSE_MODELS_URL", "wparse-models"),
-                ("WP_STATION__GIT__WPARSE_INFRA_URL", "wparse-infra"),
-                ("WP_STATION__GIT__WFUSION_SEC_URL", "wfusion-sec"),
-                ("WP_STATION__GIT__WFUSION_OPS_URL", "wfusion-ops"),
-            ] {
-                std::env::set_var(key, remotes.join(format!("{name}.git")));
-            }
-            std::env::remove_var("WP_STATION_DEVICE_TOKEN_KEY");
-        }
-        assert_eq!(
-            wp_station::utils::device_token::initialize_key()
-                .expect("initialize test device token key"),
-            wp_station::utils::device_token::KeySource::BuiltIn,
-        );
-        base
-    });
+thread_local! {
+    static TEST_CONTEXT: RefCell<Option<TestContext>> = const { RefCell::new(None) };
 }
 
-fn run_git(dir: &Path, args: &[&str]) {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+struct TestContext {
+    test_name: String,
+    initial_working_directory: PathBuf,
+    root: TempDir,
+    previous_environment: Vec<(String, Option<OsString>)>,
+    database_initialized: bool,
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl TestContext {
+    fn new(test_name: String) -> Self {
+        // Keep the process-global DB pool and environment overrides scoped to one test thread.
+        let lock = TEST_CONTEXT_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let initial_working_directory =
+            env::current_dir().expect("read test process working directory");
+        let root = tempfile::tempdir().expect("create isolated test workspace");
+        let assist_url = mock_assist_service_url();
+        let mut previous_environment = Vec::new();
+
+        set_test_environment(
+            &mut previous_environment,
+            "WP_STATION_TEST_WORKSPACE_ROOT",
+            Some(root.path().as_os_str()),
+        );
+        set_test_environment(
+            &mut previous_environment,
+            "WP_STATION__DATABASE__URL",
+            Some(OsString::from("sqlite://:memory:").as_os_str()),
+        );
+        set_test_environment(
+            &mut previous_environment,
+            "WP_STATION__DATABASE__MAX_CONNECTIONS",
+            Some(OsString::from("1").as_os_str()),
+        );
+        set_test_environment(
+            &mut previous_environment,
+            "WP_STATION__DATABASE__MIN_CONNECTIONS",
+            Some(OsString::from("1").as_os_str()),
+        );
+        set_test_environment(
+            &mut previous_environment,
+            "WP_STATION__ASSIST__BASE_URL",
+            Some(OsString::from(assist_url).as_os_str()),
+        );
+        for key in [
+            "WP_STATION_SKIP_GIT_SYNC",
+            "WARP_STATION_SKIP_GITEA",
+            "WARP_STATION_SKIP_RULE_CHECK",
+            "WARP_STATION_SKIP_SANDBOX",
+        ] {
+            set_test_environment(
+                &mut previous_environment,
+                key,
+                Some(OsString::from("1").as_os_str()),
+            );
+        }
+        for key in [
+            "WP_KSYNC_TARGET_URL",
+            "WP_KSYNC_ASSET_TARGET_URL",
+            "WP_KSYNC_ASSET_SOURCE_HOST",
+            "WP_KSYNC_ASSET_SOURCE_PORT",
+            "WP_KSYNC_ASSET_SOURCE_DATABASE",
+            "WP_KSYNC_ASSET_SOURCE_USERNAME",
+            "WP_KSYNC_ASSET_SOURCE_PASSWORD",
+            "WP_KSYNC_ASSET_CRON",
+            "WP_KSYNC_ASSET_CRON_HOST",
+            "WP_KSYNC_ASSET_READER_ROLE",
+            "WP_KSYNC_GEO_TARGET_URL",
+            "WP_KSYNC_GEO_MAX_ROWS",
+            "WP_KSYNC_MMDB_DIR",
+            "WP_KSYNC_MMDB_WORK_DIR",
+            "WP_KSYNC_INTEL_TARGET_URL",
+            "WP_KSYNC_DORIS_HOST",
+            "WP_KSYNC_DORIS_PORT",
+            "WP_KSYNC_DORIS_USER",
+            "WP_KSYNC_DORIS_PASSWORD",
+            "WP_KSYNC_INTEL_INTERVAL",
+            "WP_KSYNC_REDIS_URL",
+            "WP_KSYNC_AGENT_PROMETHEUS_URL",
+            "WP_KSYNC_AGENT_INTERVAL",
+        ] {
+            set_test_environment(&mut previous_environment, key, None);
+        }
+
+        seed_workspace_fixtures(root.path());
+        let mock_tool_dir = root.path().join("mock-bin");
+        fs::create_dir_all(&mock_tool_dir).expect("create mock tool directory");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let wfadm = mock_tool_dir.join("wfadm");
+            fs::write(&wfadm, "#!/bin/sh\nexit 0\n").expect("write mock wfadm");
+            let mut permissions = fs::metadata(&wfadm)
+                .expect("read mock wfadm permissions")
+                .permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&wfadm, permissions).expect("make mock wfadm executable");
+        }
+        #[cfg(windows)]
+        fs::write(
+            mock_tool_dir.join("wfadm.bat"),
+            "@echo off\r\nexit /b 0\r\n",
+        )
+        .expect("write mock wfadm");
+
+        let mut search_path = vec![mock_tool_dir];
+        search_path.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
+        let search_path = env::join_paths(search_path).expect("build test PATH");
+        set_test_environment(
+            &mut previous_environment,
+            "PATH",
+            Some(search_path.as_os_str()),
+        );
+
+        set_test_environment(
+            &mut previous_environment,
+            "WP_STATION_DEVICE_TOKEN_KEY",
+            None,
+        );
+
+        Self {
+            test_name,
+            initial_working_directory,
+            root,
+            previous_environment,
+            database_initialized: false,
+            _lock: lock,
+        }
+    }
+}
+
+fn seed_workspace_fixtures(root: &Path) {
+    let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for repo in [
+        "wparse-models",
+        "wparse-infra",
+        "wfusion-sec",
+        "wfusion-ops",
+    ] {
+        let fixture_repo = if repo == "wfusion-ops" {
+            "wfusion-sec"
+        } else {
+            repo
+        };
+        let source = fixture_root.join(fixture_repo);
+        let destination = root.join("git_repos").join(repo);
+        copy_fixture_tree(&source, &destination);
+    }
+
+    for directory in [
+        "git_repos/wparse-models/models/wpl",
+        "git_repos/wparse-models/models/oml",
+        "git_repos/wparse-models/models/knowledge",
+        "git_repos/wparse-infra/topology/sinks/business.d",
+        "git_repos/wparse-infra/topology/sinks/infra.d",
+        "git_repos/wparse-infra/connectors/source.d",
+        "git_repos/wparse-infra/connectors/sink.d",
+        "git_repos/wfusion-sec/models/rules",
+        "git_repos/wfusion-sec/models/schemas",
+        "git_repos/wfusion-sec/models/scenarios",
+        "git_repos/wfusion-sec/topology/sinks/business.d",
+        "git_repos/wfusion-sec/topology/sinks/infra.d",
+        "git_repos/wfusion-ops/models/rules",
+        "git_repos/wfusion-ops/models/schemas",
+        "git_repos/wfusion-ops/models/scenarios",
+        "git_repos/wfusion-ops/topology/sinks/business.d",
+        "git_repos/wfusion-ops/topology/sinks/infra.d",
+    ] {
+        fs::create_dir_all(root.join(directory))
+            .expect("create isolated project fixture directory");
+    }
+}
+
+fn copy_fixture_tree(source: &Path, destination: &Path) {
+    if !source.exists() {
+        return;
+    }
+    fs::create_dir_all(destination).expect("create fixture destination");
+    for entry in fs::read_dir(source).expect("read fixture directory") {
+        let entry = entry.expect("read fixture entry");
+        let source_path = entry.path();
+        let destination_path = destination.join(entry.file_name());
+        if source_path.is_dir() {
+            copy_fixture_tree(&source_path, &destination_path);
+        } else {
+            fs::copy(source_path, destination_path).expect("copy fixture file");
+        }
+    }
+}
+
+impl Drop for TestContext {
+    fn drop(&mut self) {
+        let _ = env::set_current_dir(&self.initial_working_directory);
+        for (key, value) in self.previous_environment.drain(..).rev() {
+            unsafe {
+                if let Some(value) = value {
+                    env::set_var(key, value);
+                } else {
+                    env::remove_var(key);
+                }
+            }
+        }
+    }
+}
+
+fn set_test_environment(
+    previous: &mut Vec<(String, Option<OsString>)>,
+    key: &str,
+    value: Option<&std::ffi::OsStr>,
+) {
+    previous.push((key.to_string(), env::var_os(key)));
+    unsafe {
+        if let Some(value) = value {
+            env::set_var(key, value);
+        } else {
+            env::remove_var(key);
+        }
+    }
+}
+
+fn test_root() -> PathBuf {
+    // libtest names each test thread after the test case. Keep this fallback
+    // stable for helper calls made outside a named test thread.
+    let test_name = std::thread::current()
+        .name()
+        .unwrap_or("unnamed-integration-test")
+        .to_string();
+    let replace_context = TEST_CONTEXT.with(|context| {
+        context
+            .borrow()
+            .as_ref()
+            .is_none_or(|context| context.test_name != test_name)
+    });
+
+    if replace_context {
+        let previous = TEST_CONTEXT.with(|context| context.borrow_mut().take());
+        // Restore the previous test's environment and release its serialization
+        // lock before constructing the next context.
+        drop(previous);
+        let next = TestContext::new(test_name);
+        TEST_CONTEXT.with(|context| *context.borrow_mut() = Some(next));
+    }
+
+    TEST_CONTEXT.with(|context| {
+        let context = context.borrow();
+        context
+            .as_ref()
+            .expect("test context initialized")
+            .root
+            .path()
+            .to_path_buf()
+    })
 }
 
 pub async fn setup_db() {
-    init_test_environment();
+    let root = test_root();
+    let needs_database = TEST_CONTEXT.with(|context| {
+        !context
+            .borrow()
+            .as_ref()
+            .expect("test context initialized")
+            .database_initialized
+    });
+    if !needs_database {
+        return;
+    }
 
-    let setting = SETTINGS
-        .get_or_init(|| async {
-            init_test_environment();
-            Setting::load()
-        })
+    let database_path = root.join("database").join("station-test.db");
+    let config = DatabaseConf {
+        url: format!("sqlite://{}", database_path.display()),
+        max_connections: 1,
+        min_connections: 1,
+        ..DatabaseConf::default()
+    };
+    init_pool(&config)
         .await
-        .clone();
+        .expect("initialize isolated SQLite database");
 
-    // Always reinitialize the pool so each test owns a fresh Sqlx connection
-    init_pool(&setting.database)
+    wp_station::utils::device_token::initialize_key().expect("initialize device token key");
+
+    use wp_station_migrations::{Migrator, MigratorTrait};
+    let pool = get_pool();
+    Migrator::up(pool.inner(), None)
         .await
-        .expect("failed to initialize database pool");
+        .expect("migrate isolated SQLite database");
 
-    MIGRATIONS_DONE
-        .get_or_init(|| async {
-            let pool = get_pool();
-            use wp_station_migrations::{Migrator, MigratorTrait};
-            Migrator::up(pool.inner(), None)
-                .await
-                .expect("failed to run migrations");
-        })
-        .await;
+    TEST_CONTEXT.with(|context| {
+        context
+            .borrow_mut()
+            .as_mut()
+            .expect("test context initialized")
+            .database_initialized = true;
+    });
+}
 
-    get_pool()
-        .inner()
-        .execute_unprepared("DELETE FROM workspace_git_locks")
-        .await
-        .expect("clear test workspace locks");
+fn mock_assist_service_url() -> String {
+    static URL: OnceLock<String> = OnceLock::new();
+    URL.get_or_init(|| {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
 
-    cleanup_test_artifacts().await;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock assist service");
+        let address = listener.local_addr().expect("mock assist address");
+        std::thread::Builder::new()
+            .name("mock-assist-service".to_string())
+            .spawn(move || {
+                for incoming in listener.incoming() {
+                    let Ok(mut stream) = incoming else { continue };
+                    let mut request = [0_u8; 8192];
+                    let _ = stream.read(&mut request);
+                    let body = r#"{"status":"pending","data":{"status":"pending"}}"#;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                }
+            })
+            .expect("start mock assist service");
+        format!("http://{address}")
+    })
+    .clone()
 }
 
 pub fn test_base_root() -> PathBuf {
-    init_test_environment();
-    TEST_BASE_ROOT
-        .get()
-        .expect("test base root initialized")
-        .clone()
+    test_root()
 }
 
 pub fn test_models_root() -> PathBuf {
-    init_test_environment();
+    test_root();
     layout_for_system(SystemKind::Wparse).models_root
 }
 
 pub fn test_infra_root() -> PathBuf {
-    init_test_environment();
+    test_root();
     layout_for_system(SystemKind::Wparse).infra_root
 }
 
@@ -170,12 +387,11 @@ pub fn resolve_project_path(relative: impl AsRef<Path>) -> PathBuf {
     match first {
         "conf" | "topology" => test_infra_root().join(relative),
         "connectors" => test_connectors_root().join(relative),
-        ".run" | "models" => test_models_root().join(relative),
         _ => test_models_root().join(relative),
     }
 }
 
-pub fn remove_project_path(relative: impl AsRef<std::path::Path>) {
+pub fn remove_project_path(relative: impl AsRef<Path>) {
     let path = resolve_project_path(relative);
     if path.is_dir() {
         let _ = fs::remove_dir_all(path);
@@ -190,28 +406,4 @@ pub fn rand_suffix() -> String {
 
 pub fn unique_name(prefix: &str) -> String {
     format!("{prefix}-{}", rand_suffix())
-}
-
-async fn cleanup_test_artifacts() {
-    let wparse_layout = layout_for_system(SystemKind::Wparse);
-    let wfusion_layout = layout_for_system(SystemKind::WfusionSec);
-    let wfusion_ops_layout = layout_for_system(SystemKind::WfusionOps);
-    for (path, remote_name) in [
-        (&wparse_layout.models_root, "wparse-models"),
-        (&wparse_layout.infra_root, "wparse-infra"),
-        (&wfusion_layout.models_root, "wfusion-sec"),
-        (&wfusion_ops_layout.models_root, "wfusion-ops"),
-    ] {
-        let _ = fs::remove_dir_all(path);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("create test checkout directory");
-        }
-        let remote = test_base_root()
-            .join("remotes")
-            .join(format!("{remote_name}.git"));
-        run_git(
-            test_base_root().as_path(),
-            &["clone", remote.to_str().unwrap(), path.to_str().unwrap()],
-        );
-    }
 }

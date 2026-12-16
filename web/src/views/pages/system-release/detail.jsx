@@ -841,6 +841,26 @@ function ReleaseDetailPage() {
           </div>
         ) : null}
 
+        {detail.device_attempts?.length > detail.devices?.length ? (
+          <div className="release-devices" style={{ margin: '20px 0' }}>
+            <header className="release-diff-header">
+              <h4>{t('systemRelease.deploymentHistory')}</h4>
+            </header>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '12px' }}>
+              {[...detail.device_attempts].reverse().map((attempt) => (
+                <div key={attempt.id} style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center', padding: '10px 14px', border: '1px solid #e8eaf0', borderRadius: '8px' }}>
+                  <strong>{attempt.device_name || `${attempt.ip}:${attempt.port}`}</strong>
+                  <span>{attempt.release_group === 'infra' ? t('systemRelease.groupInfraAlt') : t('systemRelease.groupModels')}</span>
+                  <span>{t('systemRelease.releaseAttempt', { count: attempt.attempt_no })}</span>
+                  <span className={`release-status ${getDeviceStatusClass(attempt.status)}`}>{getDisplayStatus(attempt.status)}</span>
+                  <span>{attempt.created_at}</span>
+                  {attempt.error_message ? <span>{attempt.error_message}</span> : null}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
         <div className="release-diff">
           <header className="release-diff-header">
             <div>

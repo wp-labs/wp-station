@@ -6,9 +6,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
-use crate::common::{setup_db, test_infra_root};
+use crate::common::{setup_db, test_base_root, test_infra_root};
 use wp_station::constants::sandbox::OUTPUT_PATHS;
-use wp_station::server::Setting;
 use wp_station::server::sandbox::analyze::{
     RuntimeMetrics, analyse_runtime_output, finalize_conclusion,
 };
@@ -56,10 +55,7 @@ fn temp_script(prefix: &str, contents: &str, ext: &str) -> PathBuf {
 }
 
 fn create_sandbox_workspace_fixture(task_id: &str) -> SandboxWorkspace {
-    let root = Setting::workspace_root()
-        .join("tmp")
-        .join("sandbox")
-        .join(task_id);
+    let root = test_base_root().join("tmp").join("sandbox").join(task_id);
     let project_dir = root.join("project");
     let logs_dir = root.join("logs");
 
@@ -91,10 +87,7 @@ fn create_sandbox_workspace_fixture(task_id: &str) -> SandboxWorkspace {
 }
 
 fn cleanup_sandbox_workspace_fixture(task_id: &str) {
-    let root = Setting::workspace_root()
-        .join("tmp")
-        .join("sandbox")
-        .join(task_id);
+    let root = test_base_root().join("tmp").join("sandbox").join(task_id);
     let _ = fs::remove_dir_all(root);
 }
 
@@ -134,7 +127,7 @@ fn collect_output_checks_counts_lines() {
 
 #[test]
 fn display_relative_prefers_workspace_root() {
-    let workspace_root = Setting::workspace_root().clone();
+    let workspace_root = test_base_root();
     let logs_dir = workspace_root.join("logs");
     let ws = SandboxWorkspace {
         root: workspace_root.clone(),

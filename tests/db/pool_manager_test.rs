@@ -15,14 +15,8 @@ async fn test_pool_manager_helpers() {
 
 #[tokio::test]
 async fn test_init_pool_creates_missing_sqlite_file() {
-    let base = std::env::temp_dir().join(format!(
-        "wp-station-sqlite-init-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("system time")
-            .as_nanos()
-    ));
+    setup_db().await;
+    let base = crate::common::test_base_root();
     let db_path = base.join("data/station.db");
     let conf = DatabaseConf {
         url: format!("sqlite://{}", db_path.display()),
@@ -34,6 +28,4 @@ async fn test_init_pool_creates_missing_sqlite_file() {
         .expect("sqlite init pool should create missing db file");
 
     assert!(db_path.exists(), "sqlite db file should be created");
-
-    let _ = std::fs::remove_dir_all(base);
 }

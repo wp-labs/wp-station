@@ -744,6 +744,7 @@
     "publishNoteLabel": "Publish Remark",
     "publishNotePlaceholder": "Optional note for this release",
     "devicesTitle": "Machine Release Status",
+    "deploymentHistory": "Deployment history",
     "syncRemote": "Sync remote",
     "syncingRemote": "Syncing...",
     "syncRemoteSuccess": "Remote repositories synced",

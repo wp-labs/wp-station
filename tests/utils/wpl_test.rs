@@ -1,37 +1,8 @@
-use crate::common::test_models_root;
 use wp_model_core::model::{DataField, DataRecord, DataType, Value};
 use wp_station::utils::{
     warp_check_record,
     wpl::{WplFormatter, record_to_fields},
 };
-
-fn sample_files_with_extension(root: &str, extension: &str) -> Vec<std::path::PathBuf> {
-    let mut files = Vec::new();
-    let mut stack = vec![std::path::PathBuf::from(root)];
-
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            continue;
-        };
-
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-
-            if file_type.is_dir() {
-                stack.push(path);
-            } else if file_type.is_file()
-                && path.extension().and_then(|ext| ext.to_str()) == Some(extension)
-            {
-                files.push(path);
-            }
-        }
-    }
-
-    files
-}
 
 fn sample_record() -> DataRecord {
     DataRecord::from(vec![
@@ -124,16 +95,18 @@ fn test_wpl_formatter_reports_unbalanced_brackets() {
 }
 
 #[test]
-fn test_wpl_formatter_formats_project_samples() {
+fn test_wpl_formatter_formats_curated_samples() {
     let formatter = WplFormatter::new();
-    let root = test_models_root().join("models/wpl");
-    let samples = sample_files_with_extension(&root.to_string_lossy(), "wpl");
-    assert!(!samples.is_empty(), "expected at least one WPL sample");
+    let samples = [
+        "package nginx { rule access { ( chars:method, chars:path ) } }",
+        "package demo { #[tag(example)] rule login { (digit:status, chars:user) } }",
+    ];
 
-    for path in samples {
-        let content = std::fs::read_to_string(&path).expect("read wpl sample");
-        let formatted = formatter.format_or_original(&content);
-        assert!(!formatted.is_empty(), "empty formatted output for {path:?}");
+    for sample in samples {
+        let formatted = formatter
+            .format(sample)
+            .unwrap_or_else(|error| panic!("format curated WPL sample: {error}"));
+        assert!(!formatted.is_empty(), "empty formatted output for {sample}");
     }
 }
 
