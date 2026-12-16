@@ -1,5 +1,6 @@
 use crate::common::{rand_suffix, setup_db};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use wp_station::Setting;
 use wp_station::db::{
     NewRelease, ReleaseStatus, create_release, find_all_releases, find_latest_draft_release,
     find_release_by_id, touch_release_as_draft, update_release_status,
@@ -18,8 +19,16 @@ async fn cleanup_releases(prefix: &str) {
 #[tokio::test]
 async fn test_release_crud_flow() {
     setup_db().await;
-    let prefix = format!("REL-{}", rand_suffix());
-    let version = format!("{}-v0", prefix);
+    let prefix = rand_suffix();
+    let branch = Setting::load()
+        .git_target_branch(SystemKind::Wparse)
+        .to_string();
+    let suffix = if branch == "main" {
+        String::new()
+    } else {
+        format!("-{branch}")
+    };
+    let version = format!("v1.0.{prefix}{suffix}");
 
     let release = NewRelease {
         system: SystemKind::Wparse,
@@ -61,7 +70,7 @@ async fn test_release_crud_flow() {
         .await
         .expect("touch as draft");
 
-    let draft_version = format!("{}-draft", prefix);
+    let draft_version = format!("v1.0.{}{suffix}", rand_suffix());
     let draft_id = create_release(NewRelease {
         system: SystemKind::Wparse,
         version: draft_version.clone(),

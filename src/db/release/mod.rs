@@ -35,14 +35,11 @@ pub type Release = Model;
 fn active_branch_version_condition(system: SystemKind) -> Condition {
     let setting = crate::server::Setting::load();
     let branch = setting.git_target_branch(system);
-    let branch_condition = if branch == "main" {
+    if branch == "main" {
         Condition::all().add(Column::Version.not_like("%-%"))
     } else {
         Condition::all().add(Column::Version.ends_with(format!("-{branch}")))
-    };
-    Condition::any()
-        .add(Column::Version.not_like("v%"))
-        .add(branch_condition)
+    }
 }
 
 fn version_branch_condition(version: &str) -> Condition {

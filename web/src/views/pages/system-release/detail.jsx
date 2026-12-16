@@ -877,7 +877,7 @@ function ReleaseDetailPage() {
             <div className="release-diff-header-actions">
               {detail.status === 'WAIT' && diffState.conflicts.length > 0 && (
                 <div className="release-conflict-warning" role="alert">
-                  <strong>草稿冲突，禁止发布：{diffState.conflicts.join('、')}</strong>
+                  <strong>草稿与远端存在待处理差异，禁止发布：{diffState.conflicts.join('、')}</strong>
                   <span>请选择整个差异的处理方式</span>
                   <button type="button" className="btn ghost" disabled={resolvingConflict} onClick={() => handleResolveConflict('remote')}>选用远程</button>
                   <button type="button" className="btn ghost" disabled={resolvingConflict} onClick={() => handleResolveConflict('local')}>选用本地</button>

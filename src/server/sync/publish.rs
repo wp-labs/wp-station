@@ -27,16 +27,23 @@ pub(crate) async fn get_next_version_for_system_locked(
     super::build_git_client(&setting, system)?;
     let branch = setting.git_target_branch(system);
     let suffix = if branch == "main" { None } else { Some(branch) };
-    let (releases, _) = find_all_releases(Some(system), 1, 1000, None, None, None, None).await?;
-    let versions = releases
-        .iter()
-        .filter(|release| release.release_group != GROUP_DRAFT)
-        .filter_map(|release| parse_semver(&release.version, suffix))
-        .collect::<Vec<_>>();
+    let mut page = 1;
+    let mut latest = None;
+    loop {
+        let (releases, total) =
+            find_all_releases(Some(system), page, 1000, None, None, None, None).await?;
+        for release in &releases {
+            if release.release_group != GROUP_DRAFT {
+                latest = latest.max(parse_semver(&release.version, suffix));
+            }
+        }
+        if releases.is_empty() || page * 1000 >= total {
+            break;
+        }
+        page += 1;
+    }
 
-    let next = versions
-        .into_iter()
-        .max()
+    let next = latest
         .map(|(major, minor, patch)| (major, minor, patch.saturating_add(1)))
         .unwrap_or((1, 0, 1));
     let version = format!("v{}.{}.{}", next.0, next.1, next.2);
@@ -222,21 +229,14 @@ async fn push_and_tag_release_internal(
                 .ok_or_else(|| AppError::validation("草稿缺少候选提交，请先同步远端"))?;
             let repo = client.open(path).map_err(AppError::git)?;
             repo.raw_repo().fetch_all().map_err(AppError::git)?;
-            repo.raw_repo()
-                .check_version_branch_merge(version)
-                .map_err(|error| match &error {
-                    wp_git::GitError::InvalidOperation(reason)
-                        if reason.starts_with("草稿与远端目标分支 ") =>
-                    {
-                        AppError::conflict_with_code(
-                            "RELEASE_DRAFT_CONFLICT",
-                            format!(
-                                "仓库 {alias} 的本地草稿与远端 {} 存在冲突，请在草稿详情选择远程或本地后再发布", client.branch()
-                            ),
-                        )
-                    }
-                    _ => AppError::git(error),
-                })?;
+            if super::setup::draft_needs_resolution(&repo, version, &client.branch())? {
+                return Err(AppError::conflict_with_code(
+                    "RELEASE_DRAFT_CONFLICT",
+                    format!(
+                        "仓库 {alias} 的本地草稿尚未处理远端更新，请在草稿详情选择远程或本地后再发布"
+                    ),
+                ));
+            }
             if repo
                 .raw_repo()
                 .sync_remote_tag(version)
@@ -403,11 +403,24 @@ async fn merge_version_and_tag(
             .map_err(|error| {
                 AppError::git(format!("发布前同步 main 失败: repo={label}, error={error}"))
             })?;
-        repo.raw_repo()
-            .ensure_version_branch(version)
-            .map_err(|error| {
-                AppError::git(format!("更新版本分支失败: repo={label}, error={error}"))
-            })?;
+        let raw = repo.raw_repo().raw_repo();
+        let remote = raw
+            .find_reference(&format!("refs/remotes/origin/{}", client.branch()))
+            .and_then(|reference| reference.peel_to_commit())
+            .map_err(AppError::git)?;
+        let candidate = raw
+            .find_reference(&format!("refs/heads/{version}"))
+            .and_then(|reference| reference.peel_to_commit())
+            .map_err(AppError::git)?;
+        let contains_remote = candidate.id() == remote.id()
+            || raw
+                .graph_descendant_of(candidate.id(), remote.id())
+                .map_err(AppError::git)?;
+        if !contains_remote {
+            return Err(AppError::validation(format!(
+                "仓库 {repo_alias} 的草稿尚未处理远端最新提交，请先查看 diff 并选择远程或本地"
+            )));
+        }
 
         let raw = repo.raw_repo().raw_repo();
         let base_main_sha = raw
@@ -422,6 +435,13 @@ async fn merge_version_and_tag(
             .target()
             .ok_or_else(|| AppError::git(format!("版本分支缺少目标提交: version={version}")))?
             .to_string();
+        if let Some((_, Some(expected_branch))) = &expected_source
+            && &branch_sha != expected_branch
+        {
+            return Err(AppError::validation(format!(
+                "仓库 {repo_alias} 的草稿提交已变化，请重新查看 diff 后发布"
+            )));
+        }
         if let Some(release_id) = release_id {
             update_release_git_target(
                 release_id,

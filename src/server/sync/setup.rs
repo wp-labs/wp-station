@@ -287,35 +287,100 @@ pub async fn reconcile_release_workspace(system: SystemKind) -> Result<Option<St
     }
 
     if let Some(draft) = draft {
-        // 先检查整个工作区，再更新任何一个仓库的草稿分支，避免双仓库只更新一半。
+        let mut remote_only = Vec::new();
         for spec in &specs {
+            let client = super::build_git_client_for_area(&setting, system, spec.area)?;
+            let needs_resolution = {
+                let repo = client.open(&spec.path).map_err(AppError::git)?;
+                draft_needs_resolution(&repo, &draft.version, &client.branch())?
+            };
+            if needs_resolution {
+                if draft_matches_last_published_tree(spec, &draft.version).await? {
+                    remote_only.push(spec);
+                    continue;
+                }
+                return Err(AppError::conflict_with_code(
+                    "RELEASE_DRAFT_CONFLICT",
+                    format!(
+                        "远端更新与本地草稿存在未处理的差异: system={}, area={}；请打开草稿详情选择远程或本地",
+                        system.as_ref(),
+                        spec.area.as_ref()
+                    ),
+                ));
+            }
+        }
+        for spec in remote_only {
             let client = super::build_git_client_for_area(&setting, system, spec.area)?;
             let repo = client.open(&spec.path).map_err(AppError::git)?;
             repo.raw_repo()
-                .check_version_branch_merge(&draft.version)
-                .map_err(|error| match &error {
-                    wp_git::GitError::InvalidOperation(reason)
-                        if reason.starts_with("草稿与远端目标分支 ") =>
-                    {
-                        AppError::conflict_with_code(
-                            "RELEASE_DRAFT_CONFLICT",
-                            format!(
-                                "远端更新与本地草稿冲突: system={}, area={}；请打开草稿详情选择远程或本地",
-                                system.as_ref(),
-                                spec.area.as_ref()
-                            ),
-                        )
-                    }
-                    _ => AppError::git(error),
-                })?;
+                .resolve_version_branch(&draft.version, true)
+                .map_err(AppError::git)?;
         }
-        // 同步只更新远端目标分支；草稿候选保持本地内容供详情比较，
-        // 合并操作推迟到发布或用户明确选择整个差异时。
         persist_draft_sources(&client, &specs, draft.id, &draft.version).await?;
         return Ok(Some(draft.version));
     }
 
     Ok(None)
+}
+
+async fn draft_matches_last_published_tree(
+    spec: &RepoSpec,
+    version: &str,
+) -> Result<bool, AppError> {
+    let previous = find_latest_successful_release_by_group(spec.system, spec.area.as_ref()).await?;
+    let previous_sha = if let Some(previous) = previous {
+        find_release_git_targets(previous.id)
+            .await?
+            .into_iter()
+            .find(|target| target.repo == release_target_alias(spec.system, spec.area))
+            .and_then(|target| target.final_main_sha)
+    } else {
+        None
+    };
+    let setting = Setting::load();
+    let client = super::build_git_client_for_area(&setting, spec.system, spec.area)?;
+    let repo = client.open(&spec.path).map_err(AppError::git)?;
+    if repo
+        .status()
+        .map_err(AppError::git)?
+        .iter()
+        .any(|entry| entry.status.bits() != 0)
+    {
+        return Ok(false);
+    }
+    let raw = repo.raw_repo().raw_repo();
+    let baseline = previous_sha
+        .and_then(|sha| raw.revparse_single(&sha).ok())
+        .or_else(|| raw.revparse_single(LOCAL_BASELINE_REF).ok());
+    let Some(baseline) = baseline else {
+        return Ok(false);
+    };
+    let baseline_tree = baseline.peel_to_tree().map_err(AppError::git)?;
+    let candidate_tree = raw
+        .find_reference(&format!("refs/heads/{version}"))
+        .and_then(|reference| reference.peel_to_tree())
+        .map_err(AppError::git)?;
+    Ok(baseline_tree.id() == candidate_tree.id())
+}
+
+pub(crate) fn draft_needs_resolution(
+    repo: &wp_git::LocalRepository,
+    version: &str,
+    target_branch: &str,
+) -> Result<bool, AppError> {
+    let raw = repo.raw_repo().raw_repo();
+    let local = raw
+        .find_reference(&format!("refs/heads/{version}"))
+        .and_then(|reference| reference.peel_to_commit())
+        .map_err(AppError::git)?;
+    let remote = raw
+        .find_reference(&format!("refs/remotes/origin/{target_branch}"))
+        .and_then(|reference| reference.peel_to_commit())
+        .map_err(AppError::git)?;
+    Ok(local.id() != remote.id()
+        && !raw
+            .graph_descendant_of(local.id(), remote.id())
+            .map_err(AppError::git)?)
 }
 
 pub async fn resolve_release_conflict(
@@ -532,7 +597,6 @@ pub(super) async fn prepare_release_branch(
         repo.raw_repo()
             .fetch_all()
             .and_then(|_| repo.raw_repo().fast_forward_main_from_origin())
-            .and_then(|_| repo.raw_repo().ensure_version_branch(version))
             .map_err(|error| {
                 AppError::git(format!(
                     "准备版本分支失败: system={}, version={}, error={error}",
@@ -1182,13 +1246,20 @@ fn activate_release_branch_from_candidates(
                 .get(release_target_alias(spec.system, spec.area))
                 .and_then(|sha| raw.revparse_single(sha).ok())
                 .and_then(|object| object.peel_to_commit().ok());
+            let remote = raw
+                .find_reference(&format!("refs/remotes/origin/{}", client.branch()))
+                .and_then(|reference| reference.peel_to_commit())
+                .map_err(AppError::git)?;
             let branch_base = match saved_candidate {
-                Some(candidate) => candidate,
-                None => raw
-                    .find_reference(&format!("refs/heads/{DEPLOYED_BRANCH}"))
-                    .or_else(|_| raw.find_reference(&format!("refs/heads/{}", client.branch())))
-                    .and_then(|reference| reference.peel_to_commit())
-                    .map_err(AppError::git)?,
+                Some(candidate)
+                    if candidate.id() != remote.id()
+                        && !raw
+                            .graph_descendant_of(remote.id(), candidate.id())
+                            .map_err(AppError::git)? =>
+                {
+                    candidate
+                }
+                _ => remote,
             };
             raw.branch(version, &branch_base, false)
                 .map_err(AppError::git)?;

@@ -469,6 +469,116 @@ mod tests {
     }
 
     #[test]
+    fn conflicting_draft_choices_keep_the_selected_file_tree() {
+        let (_fixture, repo, baseline_sha) = fixture();
+        let raw = repo.raw_repo().raw_repo();
+        let baseline = raw
+            .find_commit(raw.revparse_single(&baseline_sha).unwrap().id())
+            .unwrap();
+        let signature = Signature::now("Fixture", "fixture@example.test").unwrap();
+        let commit_with_content = |content: &str, message: &str| {
+            let blob = raw.blob(content.as_bytes()).unwrap();
+            let mut builder = raw.treebuilder(Some(&baseline.tree().unwrap())).unwrap();
+            builder.insert("config.yml", blob, 0o100644).unwrap();
+            let tree = raw.find_tree(builder.write().unwrap()).unwrap();
+            raw.commit(None, &signature, &signature, message, &tree, &[&baseline])
+                .unwrap()
+        };
+        let local = commit_with_content("value: local\n", "local draft");
+        let remote = commit_with_content("value: remote\n", "remote update");
+        raw.reference("refs/heads/v1.0.1", local, true, "draft")
+            .unwrap();
+        raw.reference("refs/remotes/origin/main", remote, true, "remote")
+            .unwrap();
+        assert!(repo
+            .raw_repo()
+            .check_version_branch_merge("v1.0.1")
+            .is_err());
+
+        let conflict_diff = repo
+            .raw_repo()
+            .diff_commit_trees(Some(&local.to_string()), &remote.to_string())
+            .unwrap();
+        assert!(conflict_diff.files[0].diff_text.contains("-value: local"));
+        assert!(conflict_diff.files[0].diff_text.contains("+value: remote"));
+        let local_draft_diff = repo
+            .raw_repo()
+            .diff_commit_trees(Some(&baseline_sha), &local.to_string())
+            .unwrap();
+        assert!(local_draft_diff.files[0]
+            .diff_text
+            .contains("+value: local"));
+
+        repo.raw_repo()
+            .resolve_version_branch("v1.0.1", true)
+            .unwrap();
+        assert_eq!(
+            raw.find_reference("refs/heads/v1.0.1").unwrap().target(),
+            Some(remote)
+        );
+        assert_eq!(
+            fs::read_to_string(repo.local_path().join("config.yml")).unwrap(),
+            "value: remote\n"
+        );
+        let selected_diff = repo
+            .raw_repo()
+            .diff_commit_trees(Some(&baseline_sha), &remote.to_string())
+            .unwrap();
+        assert_eq!(selected_diff.stats.files_changed, 1);
+        assert!(selected_diff.files[0].diff_text.contains("+value: remote"));
+
+        raw.reference("refs/heads/v1.0.1", local, true, "reset draft")
+            .unwrap();
+        repo.raw_repo().checkout_branch("v1.0.1").unwrap();
+        repo.raw_repo()
+            .resolve_version_branch("v1.0.1", false)
+            .unwrap();
+        let chosen_local = raw
+            .find_reference("refs/heads/v1.0.1")
+            .unwrap()
+            .peel_to_commit()
+            .unwrap();
+        assert!(raw.graph_descendant_of(chosen_local.id(), remote).unwrap());
+        assert_eq!(
+            fs::read_to_string(repo.local_path().join("config.yml")).unwrap(),
+            "value: local\n"
+        );
+        raw.reference("refs/heads/main", remote, true, "sync remote")
+            .unwrap();
+        repo.raw_repo().merge_branch_into("main", "v1.0.1").unwrap();
+        assert_eq!(
+            raw.find_reference("refs/heads/main").unwrap().target(),
+            Some(chosen_local.id())
+        );
+        raw.tag_lightweight("v1.0.1", chosen_local.as_object(), false)
+            .unwrap();
+        let published_diff = repo
+            .raw_repo()
+            .diff_commit_trees(Some(&baseline_sha), "refs/tags/v1.0.1")
+            .unwrap();
+        assert_eq!(
+            published_diff.files[0].diff_text,
+            local_draft_diff.files[0].diff_text
+        );
+        assert!(repo.raw_repo().ensure_tag_at("v1.0.1", remote).is_err());
+        repo.raw_repo()
+            .ensure_tag_at("v1.0.1-alpha", remote)
+            .unwrap();
+        assert_eq!(
+            raw.revparse_single("refs/tags/v1.0.1^{commit}")
+                .unwrap()
+                .id(),
+            chosen_local.id()
+        );
+        assert_eq!(
+            raw.revparse_single("refs/tags/v1.0.1-alpha^{commit}")
+                .unwrap()
+                .id(),
+            remote
+        );
+    }
+
+    #[test]
     fn local_repository_covers_file_commit_tag_history_and_checkout_operations() {
         let (_fixture, repo, initial_commit) = fixture();
         assert!(repo.status().expect("clean status").is_empty());

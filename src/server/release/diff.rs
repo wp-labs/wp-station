@@ -87,15 +87,12 @@ pub async fn get_release_diff_logic(
                 &release.version,
             )?;
             let repo = open_release_repo(&client, &path)?;
-            if let Err(error) = repo.raw_repo().check_version_branch_merge(&release.version) {
-                match &error {
-                    wp_git::GitError::InvalidOperation(reason)
-                        if reason.starts_with("草稿与远端目标分支 ") =>
-                    {
-                        conflicts.push(area.to_string());
-                    }
-                    _ => return Err(AppError::git(error)),
-                }
+            if crate::server::sync::draft_needs_resolution(
+                &repo,
+                &release.version,
+                &client.branch(),
+            )? {
+                conflicts.push(area.to_string());
             }
         }
     }
@@ -262,49 +259,65 @@ async fn collect_release_diff_for_group(
     };
 
     let mut merged_files = Vec::new();
+    let mut draft_comparison_label = None;
+    let mut draft_target_label = None;
     for project_path in repo_targets {
         let repo = open_release_repo(&git_client, &project_path)?;
+        let draft_conflict = target_version.is_none()
+            && crate::server::sync::draft_needs_resolution(
+                &repo,
+                release_version,
+                &git_client.branch(),
+            )?;
+        let last_published_ref = previous_sha.clone().or_else(|| {
+            if previous_release.is_some() {
+                Some(format!("refs/tags/{baseline_version}"))
+            } else if repo
+                .raw_repo()
+                .raw_repo()
+                .revparse_single(&format!(
+                    "refs/station/branch-baselines/{}",
+                    git_client.branch()
+                ))
+                .is_ok()
+            {
+                Some(format!(
+                    "refs/station/branch-baselines/{}",
+                    git_client.branch()
+                ))
+            } else if repo
+                .raw_repo()
+                .raw_repo()
+                .revparse_single("refs/station/local-baseline")
+                .is_ok()
+            {
+                Some("refs/station/local-baseline".to_string())
+            } else {
+                None
+            }
+        });
         // 新发布使用数据库记录的提交 SHA；旧发布没有 SHA 时才回退到 tag。
         let base_ref = if target_version.is_none() {
-            // 草稿以远端目标分支为旧内容，本地候选分支为修改后内容。
-            Some(format!("refs/remotes/origin/{}", git_client.branch()))
+            if draft_conflict {
+                draft_comparison_label = Some("本地草稿".to_string());
+                draft_target_label = Some(format!("远端 {}", git_client.branch()));
+                Some(format!("refs/heads/{release_version}"))
+            } else {
+                draft_comparison_label = Some(baseline_version.to_string());
+                draft_target_label = Some("本地草稿".to_string());
+                last_published_ref.clone()
+            }
         } else {
-            previous_sha.clone().or_else(|| {
-                if previous_release.is_some() {
-                    Some(format!("refs/tags/{baseline_version}"))
-                } else if repo
-                    .raw_repo()
-                    .raw_repo()
-                    .revparse_single(&format!(
-                        "refs/station/branch-baselines/{}",
-                        git_client.branch()
-                    ))
-                    .is_ok()
-                {
-                    Some(format!(
-                        "refs/station/branch-baselines/{}",
-                        git_client.branch()
-                    ))
-                } else if repo
-                    .raw_repo()
-                    .raw_repo()
-                    .revparse_single("refs/station/local-baseline")
-                    .is_ok()
-                {
-                    Some("refs/station/local-baseline".to_string())
-                } else {
-                    None
-                }
-            })
+            last_published_ref
         };
-        let target_ref = if target_version.is_some() {
+        let target_ref = if draft_conflict {
+            Some(format!("refs/remotes/origin/{}", git_client.branch()))
+        } else if target_version.is_some() {
             current_sha
                 .clone()
                 .or_else(|| target_version.map(|v| format!("refs/tags/{v}")))
         } else {
-            current_sha.clone().or_else(|| {
-                current_release.map(|release| format!("refs/heads/{}", release.version))
-            })
+            Some(format!("refs/heads/{release_version}"))
         };
         let diff_result = repo
             .raw_repo()
@@ -343,9 +356,12 @@ async fn collect_release_diff_for_group(
         summary: ReleaseDiffGroupSummary {
             release_group: release_group.to_string(),
             title: crate::constants::release::group_title(parsed_group.as_ref()).to_string(),
-            current_version: target_version.unwrap_or(GROUP_DRAFT).to_string(),
+            current_version: target_version
+                .map(str::to_string)
+                .or(draft_target_label)
+                .unwrap_or_else(|| GROUP_DRAFT.to_string()),
             previous_version: Some(if target_version.is_none() {
-                format!("远端 {}", git_client.branch())
+                draft_comparison_label.unwrap_or_else(|| format!("远端 {}", git_client.branch()))
             } else {
                 previous_version
             }),

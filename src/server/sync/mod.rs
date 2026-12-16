@@ -26,6 +26,7 @@ pub use self::publish::{
     push_and_tag_release_groups,
 };
 pub(crate) use self::setup::activate_release_branch;
+pub(crate) use self::setup::draft_needs_resolution;
 pub use self::setup::{
     ensure_project_repositories, init_git_repositories, reconcile_release_workspace,
     resolve_release_conflict, spawn_git_remote_sync_task,
@@ -298,6 +299,61 @@ pub(crate) fn build_git_client_for_version_area(
         build_git_client_for_area(setting, system, area)
     } else {
         build_git_client_for_version(setting, system, version)
+    }
+}
+
+#[cfg(test)]
+mod branch_tests {
+    use super::*;
+
+    #[test]
+    fn version_suffix_selects_models_branch_while_infra_keeps_its_own_branch() {
+        let mut setting = Setting::default();
+        setting.git.wp_models_branch = "alpha".to_string();
+        setting.git.wf_sec_branch = "alpha".to_string();
+
+        let wp_models = build_git_client_for_version_area(
+            &setting,
+            SystemKind::Wparse,
+            ProjectArea::Models,
+            "v1.0.1-alpha",
+        )
+        .unwrap();
+        let wp_infra = build_git_client_for_version_area(
+            &setting,
+            SystemKind::Wparse,
+            ProjectArea::Infra,
+            "v1.0.1-alpha",
+        )
+        .unwrap();
+        assert_eq!(wp_models.branch(), "alpha");
+        assert_eq!(wp_infra.branch(), "main");
+
+        let historical_main = build_git_client_for_version_area(
+            &setting,
+            SystemKind::Wparse,
+            ProjectArea::Models,
+            "v1.0.1",
+        )
+        .unwrap();
+        assert_eq!(historical_main.branch(), "main");
+
+        let wf_sec = build_git_client_for_version_area(
+            &setting,
+            SystemKind::WfusionSec,
+            ProjectArea::Models,
+            "v1.0.1-alpha",
+        )
+        .unwrap();
+        let wf_ops = build_git_client_for_version_area(
+            &setting,
+            SystemKind::WfusionOps,
+            ProjectArea::Models,
+            "v1.0.1",
+        )
+        .unwrap();
+        assert_eq!(wf_sec.branch(), "alpha");
+        assert_eq!(wf_ops.branch(), "main");
     }
 }
 
