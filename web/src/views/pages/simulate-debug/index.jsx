@@ -38,18 +38,6 @@ import ManualTicketModal from './components/ManualTicketModal';
  * 对应原型：pages/views/simulate-debug/simulate-parse.html
  */
 
-// 默认示例列表，保存在前端，便于无网络或后端无数据时直接展示
-const DEFAULT_EXAMPLES = [
-  {
-    name: 'nginx',
-    wpl_code:
-      'package /nginx/ {\n    rule nginx {\n        (\n            ip:sip,2*_,chars:timestamp<[,]>,http/request",chars:status,chars:size,chars:referer",http/agent",_"\n        )\n    }\n}\n',
-    oml_code: '',
-    sample_data:
-      '180.57.30.148 - - [21/Jan/2025:01:40:02 +0800] "GET /nginx-logo.png HTTP/1.1" 500 368 "<http://207.131.38.110/>" "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_14_5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/75.0.3770.142 Safari/537.36" "-"',
-  },
-];
-
 const buildKnowledgeDefaultSql = (dataset) => {
   const tableName =
     dataset && typeof dataset === 'object' ? dataset.tagName || dataset.value : dataset;
@@ -407,7 +395,7 @@ function SimulateDebugPage() {
   const [transformParseShowEmpty, setTransformParseShowEmpty] = useState(true);
   
   // 示例列表状态
-  const [examples, setExamples] = useState(DEFAULT_EXAMPLES);
+  const [examples, setExamples] = useState([]);
   const examplesOpen = true;
   const [examplesLoading, setExamplesLoading] = useState(false);
   const [examplesLoaded, setExamplesLoaded] = useState(false);
@@ -581,7 +569,7 @@ function SimulateDebugPage() {
     }
   };
 
-  // 示例接口按名称排序读取当前 WParse models 仓库，工作区只取第一组输入。
+  // 工作区只取第一组内置文档样本，不读取项目规则。
   const handleLoadWorkspaceExample = async () => {
     setLoadingWorkspaceExample(true);
     try {

@@ -103,18 +103,18 @@ impl KnowledgeSyncState {
     }
 
     /// 创建并启动一次异步 MMDB 导入。
-    pub async fn start_geo_import(&self, file_name: &str) -> Result<GeoRun, AppError> {
+    pub async fn start_geo_import(&self, file_name: &str, force: bool) -> Result<GeoRun, AppError> {
         let service = self
             .geo_service
             .as_ref()
             .ok_or_else(|| AppError::validation("Geo 导入未配置"))?;
         let run = service
-            .start_import(file_name)
+            .start_import(file_name, force)
             .await
             .map_err(|error| AppError::validation(error.to_string()))?;
         let task_service = service.clone();
         let task_run = run.clone();
-        tokio::spawn(async move { task_service.execute_import(task_run).await });
+        tokio::spawn(async move { task_service.execute_import(task_run, force).await });
         Ok(run)
     }
 

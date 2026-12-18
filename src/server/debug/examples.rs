@@ -1,6 +1,6 @@
 //! 调试示例库。
 //!
-//! 示例从当前工作区的 models 仓库读取，不会为缺失规则补充默认文件。
+//! WParse 示例取自文档，WFusion 示例从当前工作区读取。
 
 use crate::constants::project::DIR_MODELS;
 use crate::error::AppError;
@@ -30,53 +30,88 @@ pub struct DebugExample {
     pub scenario_code: String,
 }
 
-/// 从指定工作区的 models 仓库加载调试示例。
+/// 加载调试示例。WParse 使用内置文档样本，WFusion 使用工作区场景。
 pub fn load_debug_examples(system: SystemKind) -> Result<Vec<DebugExample>, AppError> {
-    let models_root = layout_for_system(system).models_root.join(DIR_MODELS);
     match system {
-        SystemKind::Wparse => load_wparse_examples(&models_root),
+        SystemKind::Wparse => Ok(load_wparse_examples()),
         SystemKind::WfusionSec | SystemKind::WfusionOps => {
+            let models_root = layout_for_system(system).models_root.join(DIR_MODELS);
             load_wfusion_examples(&models_root, system)
         }
     }
 }
 
-fn load_wparse_examples(models_root: &Path) -> Result<Vec<DebugExample>, AppError> {
-    let wpl_root = models_root.join("wpl");
-    if !wpl_root.exists() {
-        return Ok(Vec::new());
+/// 文档来源：https://docs.warpparse.ai/alpha/zh/10-user/03-wpl/04-wpl_example.html
+/// 仅保留可直接在模拟调试中运行的原文和 WPL，不依赖项目仓库。
+fn load_wparse_examples() -> Vec<DebugExample> {
+    const SAMPLES: [(&str, &str, &str); 3] = [
+        (
+            "JSON 基础解析",
+            "{ \"age\": 18}",
+            "package docs_json { rule basic { (json) } }",
+        ),
+        (
+            "KV 键值对",
+            "sip=\"192.168.1.1\", cnt=42",
+            "package docs_kv { rule fields { (kvarr(ip@sip, digit@cnt)) } }",
+        ),
+        (
+            "Nginx 访问日志",
+            "192.168.1.2 - - [06/Aug/2019:12:12:19 +0800] \"GET /nginx-logo.png HTTP/1.1\" 200 368 \"http://119.122.1.4/\" \"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_14_5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/75.0.3770.142 Safari/537.36\" \"-\"",
+            r#"package /nginx/ {
+    rule nginx {
+        (
+            ip:sip,
+            2*_,
+            chars:timestamp<[,]>,
+            http/request",
+            chars:status,
+            chars:size,
+            chars:referer",
+            http/agent",
+            _"
+        )
     }
+}"#,
+        ),
+    ];
 
-    let mut rule_dirs = read_child_dirs(&wpl_root)?;
-    rule_dirs.sort();
-    let mut examples = Vec::new();
-
-    for rule_dir in rule_dirs {
-        let parse_file = rule_dir.join("parse.wpl");
-        let sample_file = rule_dir.join("sample.dat");
-        if !parse_file.is_file() || !sample_file.is_file() {
-            continue;
-        }
-
-        let name = rule_dir
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or_default()
-            .to_string();
-        let oml_file = models_root.join("oml").join(&name).join("adm.oml");
-        examples.push(DebugExample {
-            name,
+    SAMPLES
+        .into_iter()
+        .map(|(name, sample_data, wpl_code)| DebugExample {
+            name: name.to_string(),
             system: SystemKind::Wparse,
-            sample_data: read_text(&sample_file)?,
-            wpl_code: read_text(&parse_file)?,
-            oml_code: read_optional_text(&oml_file)?,
+            sample_data: sample_data.to_string(),
+            wpl_code: wpl_code.to_string(),
+            oml_code: String::new(),
             wfs_code: String::new(),
             wfl_code: String::new(),
             scenario_code: String::new(),
-        });
-    }
+        })
+        .collect()
+}
 
-    Ok(examples)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::utils::warp_check_record;
+
+    #[test]
+    fn documented_wparse_examples_parse_without_project_rules() {
+        let examples = load_debug_examples(SystemKind::Wparse).unwrap();
+        assert_eq!(examples.len(), 3);
+        for example in examples {
+            assert!(example.oml_code.is_empty());
+            let record = warp_check_record(&example.wpl_code, &example.sample_data)
+                .unwrap_or_else(|error| panic!("示例 {} 解析失败: {error}", example.name));
+            if example.name == "Nginx 访问日志" {
+                let fields = crate::utils::wpl::record_to_fields(&record);
+                assert!(fields.iter().any(|field| field.name == "sip"));
+                assert!(fields.iter().any(|field| field.name == "timestamp"));
+                assert!(fields.iter().any(|field| field.name == "status"));
+            }
+        }
+    }
 }
 
 fn load_wfusion_examples(
@@ -128,15 +163,6 @@ fn load_wfusion_examples(
     }
 
     Ok(examples)
-}
-
-fn read_child_dirs(root: &Path) -> Result<Vec<PathBuf>, AppError> {
-    let entries = fs::read_dir(root).map_err(AppError::internal)?;
-    Ok(entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-        .collect())
 }
 
 fn read_files_with_extension_recursive(

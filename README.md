@@ -125,6 +125,8 @@ export WP_KSYNC_ASSET_CRON='0 * * * *'
 
 **IP Geo 导入**：将 `.mmdb` 文件放在指定目录，再从知识库同步页面手动选择文件并导入。Geo 与资产可共用 `WP_KSYNC_TARGET_URL`；只启用 Geo 时，也可改用 `WP_KSYNC_GEO_TARGET_URL`。
 
+`ip_geo` 的大洲、国家、省和市名称统一使用 MMDB 中的英文名称；没有英文名称时留空，不回退为其他语言。规则判断国家优先使用稳定的 `country_iso_code`（例如 `CN`），不要依赖国家名称。升级前已导入的数据不会自动改写；选中原 MMDB 文件后点击“重新导入”并确认，可跳过重复版本检查，在导入完成时替换旧表。当前 Geo 仅导入 IPv4 网段。
+
 ```bash
 export WP_KSYNC_TARGET_URL='postgres://station_user:YOUR_PASSWORD@127.0.0.1:5432/station'
 export WP_KSYNC_MMDB_DIR='/absolute/path/to/mmdb'

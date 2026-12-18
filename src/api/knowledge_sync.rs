@@ -93,6 +93,8 @@ pub async fn list_mmdb_files(
 #[derive(Deserialize)]
 pub struct StartGeoImportRequest {
     file_name: String,
+    #[serde(default)]
+    force: bool,
 }
 
 #[post("/api/knowledge-sync/geo-imports")]
@@ -101,7 +103,9 @@ pub async fn start_geo_import(
     state: web::Data<KnowledgeSyncState>,
     request: web::Json<StartGeoImportRequest>,
 ) -> Result<HttpResponse, AppError> {
-    let run = state.start_geo_import(&request.file_name).await?;
+    let run = state
+        .start_geo_import(&request.file_name, request.force)
+        .await?;
     Ok(HttpResponse::Accepted().json(run))
 }
 

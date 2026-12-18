@@ -18,7 +18,8 @@ use crate::db::{
     update_release_target,
 };
 use crate::server::release::{
-    parse_stage_trace, serialize_stage_summary, serialize_stage_trace, stage_summary_for_release,
+    is_wfusion_full_publish_companion, parse_stage_trace, serialize_stage_summary,
+    serialize_stage_trace, stage_summary_for_release, target_request_group,
 };
 use crate::server::setting::AdminApiConf;
 use crate::utils::{WarpParseService, WfusionService};
@@ -143,21 +144,25 @@ impl ReleaseTaskRunner {
             .parse::<crate::utils::SystemKind>()?
             .is_wfusion()
         {
-            if release.release_group != GROUP_ALL {
-                return Ok(());
-            }
             let targets = find_release_targets_by_release(release_id).await?;
             let latest = crate::server::release::latest_target_per_device_group(targets);
             for model in latest.iter().filter(|target| {
                 target.operation == "publish"
                     && target.release_group == GROUP_MODELS
                     && target.status == ReleaseTargetStatus::SUCCESS.as_ref()
+                    && (target_request_group(target).as_deref() == Some(GROUP_ALL)
+                        || (target_request_group(target).is_none()
+                            && release.release_group == GROUP_ALL))
             }) {
                 if let Some(infra) = latest.iter().find(|target| {
                     target.operation == "publish"
                         && target.device_id == model.device_id
                         && target.release_group == GROUP_INFRA
                         && target.status != ReleaseTargetStatus::SUCCESS.as_ref()
+                        && (is_wfusion_full_publish_companion(target)
+                            || (target.status == ReleaseTargetStatus::PENDING.as_ref()
+                                && target_request_group(target).is_none()
+                                && release.release_group == GROUP_ALL))
                 }) {
                     let mut stages = crate::server::release::default_target_stage_trace();
                     if let Some(runtime) = stages.iter_mut().find(|stage| stage.label == "运行状态")

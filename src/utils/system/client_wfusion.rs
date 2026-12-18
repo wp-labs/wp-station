@@ -36,10 +36,11 @@ pub struct DeviceHealthSnapshot {
 
 /// `wfusion` 发布请求最小载荷。
 ///
-/// WFusion 的 project_remote 是单仓库模式，版本请求不能带 WParse 的 models/infra 分组。
+/// WFusion 单仓库按同一个版本 tag 同步；group 只记录 Station 选择的发布范围。
 #[derive(Debug, Clone)]
 pub struct PublishPayload {
     pub version: String,
+    pub group: String,
 }
 
 #[derive(Deserialize, Debug)]
@@ -201,7 +202,10 @@ impl WfusionService {
             "reason": "wp-station deployment",
         });
 
-        info!("调用 wfusion 发布 API: url={}", url);
+        info!(
+            "调用 wfusion 发布 API: url={}, station_group={}, remote_scope=all",
+            url, payload.group
+        );
         debug!("wfusion 发布请求参数: {}", body);
 
         let resp = self

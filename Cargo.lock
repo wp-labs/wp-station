@@ -6502,8 +6502,8 @@ dependencies = [
 
 [[package]]
 name = "wf-cep"
-version = "2.17.1"
-source = "git+https://github.com/wp-labs/wp-reactor.git?tag=v2.17.1#956fe77ba9d55cf1fcdb1074f7d470dc265ae68b"
+version = "2.21.0"
+source = "git+https://github.com/wp-labs/wp-reactor.git?tag=v2.21.0#859031dfe0860d5e4351d85de22bc9aab4164943"
 dependencies = [
  "arrow",
  "chrono",
@@ -6523,13 +6523,15 @@ dependencies = [
 
 [[package]]
 name = "wf-config"
-version = "2.17.1"
-source = "git+https://github.com/wp-labs/wp-reactor.git?tag=v2.17.1#956fe77ba9d55cf1fcdb1074f7d470dc265ae68b"
+version = "2.21.0"
+source = "git+https://github.com/wp-labs/wp-reactor.git?tag=v2.21.0#859031dfe0860d5e4351d85de22bc9aab4164943"
 dependencies = [
  "chrono",
  "glob",
  "jumo-derive",
+ "log",
  "orion-error",
+ "orion-sec",
  "serde",
  "serde_json",
  "toml",
@@ -6551,8 +6553,8 @@ dependencies = [
 
 [[package]]
 name = "wf-data"
-version = "2.17.1"
-source = "git+https://github.com/wp-labs/wp-reactor.git?tag=v2.17.1#956fe77ba9d55cf1fcdb1074f7d470dc265ae68b"
+version = "2.21.0"
+source = "git+https://github.com/wp-labs/wp-reactor.git?tag=v2.21.0#859031dfe0860d5e4351d85de22bc9aab4164943"
 dependencies = [
  "chrono",
  "serde_json",
@@ -6560,8 +6562,8 @@ dependencies = [
 
 [[package]]
 name = "wf-engine"
-version = "2.17.1"
-source = "git+https://github.com/wp-labs/wp-reactor.git?tag=v2.17.1#956fe77ba9d55cf1fcdb1074f7d470dc265ae68b"
+version = "2.21.0"
+source = "git+https://github.com/wp-labs/wp-reactor.git?tag=v2.21.0#859031dfe0860d5e4351d85de22bc9aab4164943"
 dependencies = [
  "arrow",
  "async-trait",
@@ -6595,8 +6597,8 @@ dependencies = [
 
 [[package]]
 name = "wf-lang"
-version = "2.17.1"
-source = "git+https://github.com/wp-labs/wp-reactor.git?tag=v2.17.1#956fe77ba9d55cf1fcdb1074f7d470dc265ae68b"
+version = "2.21.0"
+source = "git+https://github.com/wp-labs/wp-reactor.git?tag=v2.21.0#859031dfe0860d5e4351d85de22bc9aab4164943"
 dependencies = [
  "jumo-derive",
  "orion-error",
@@ -7556,7 +7558,7 @@ dependencies = [
 
 [[package]]
 name = "wp-station"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "actix-files",
  "actix-web",

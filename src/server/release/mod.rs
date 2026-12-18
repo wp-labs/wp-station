@@ -364,6 +364,29 @@ pub(super) fn release_contains_group(release_group: &str, target_group: ReleaseG
     }
 }
 
+/// 读取发布目标创建时记录的运行时请求分组。
+///
+/// 发布记录的 `release_group` 是整个版本已发布范围的汇总值，不能用于推断某个
+/// 目标本次实际请求的是 models、infra 还是 all。
+pub(super) fn target_request_group(target: &ReleaseTarget) -> Option<String> {
+    let summary =
+        serde_json::from_str::<serde_json::Value>(target.request_summary.as_deref()?).ok()?;
+    let group = summary.get("group")?.as_str()?;
+    matches!(group, GROUP_MODELS | GROUP_INFRA | GROUP_ALL).then(|| group.to_string())
+}
+
+/// 全量 WFusion 发布会创建一个只用于展示状态的 infra 伴随目标，不单独请求运行时。
+pub(super) fn is_wfusion_full_publish_companion(target: &ReleaseTarget) -> bool {
+    serde_json::from_str::<serde_json::Value>(target.request_summary.as_deref().unwrap_or_default())
+        .ok()
+        .and_then(|summary| {
+            summary
+                .get("synthetic")
+                .and_then(serde_json::Value::as_bool)
+        })
+        == Some(true)
+}
+
 pub(super) fn all_release_groups() -> Vec<ReleaseGroup> {
     vec![ReleaseGroup::Models, ReleaseGroup::Infra]
 }

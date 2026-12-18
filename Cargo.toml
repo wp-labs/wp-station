@@ -1,6 +1,6 @@
 [package]
 name = "wp-station"
-version = "1.0.4" #@gxl:set(version)
+version = "1.0.5" #@gxl:set(version)
 edition = "2024"
 build = "build.rs"
 
@@ -50,8 +50,8 @@ wp-knowledge  = "~0.19"
 wp-model-core = "~0.10"
 wp-parse-api = "~0.13"
 wp-data-fmt = "0.10"
-wf-engine = { git = "https://github.com/wp-labs/wp-reactor.git", tag = "v2.17.1" }
-wf-lang = { git = "https://github.com/wp-labs/wp-reactor.git", tag = "v2.17.1" }
+wf-engine = { git = "https://github.com/wp-labs/wp-reactor.git", tag = "v2.21.0" }
+wf-lang = { git = "https://github.com/wp-labs/wp-reactor.git", tag = "v2.21.0" }
 
 # Tree-sitter 支持（用于代码格式化）
 # tree-sitter = "0.26.6"

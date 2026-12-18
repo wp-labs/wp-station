@@ -17,10 +17,10 @@ use crate::utils::{SystemKind, compose_repo_layout_into, layout_for_system};
 
 use super::{
     ReleasePublishResponse, ReleaseTargetActionRequest, ReleaseValidateResponse,
-    can_publish_release, default_target_stage_trace, latest_target_per_device_group,
-    normalize_note, release_system, rollback_target_stage_trace, serialize_stage_summary,
-    serialize_stage_trace, stage_summary_for_release, stage_summary_for_status,
-    summarize_published_groups,
+    can_publish_release, default_target_stage_trace, is_wfusion_full_publish_companion,
+    latest_target_per_device_group, normalize_note, release_system, rollback_target_stage_trace,
+    serialize_stage_summary, serialize_stage_trace, stage_summary_for_release,
+    stage_summary_for_status, summarize_published_groups, target_request_group,
 };
 
 /// 校验发布版本。
@@ -119,7 +119,7 @@ pub async fn publish_release_logic(
         release.version
     );
 
-    // full publish 下两个区域必须在同一把工作区锁内合并和打 tag，避免保存/对账插入其间。
+    // WFusion 两个发布分组共用一个仓库，因此只推送一次提交和 tag。
     let git_groups = if release_system.is_wfusion() {
         // WFusion 的 models/infra 文件都在同一仓库中，只需准备并推送一次标签。
         vec![ReleaseGroup::Models]
@@ -139,13 +139,17 @@ pub async fn publish_release_logic(
     }
 
     let stage_trace_str = serialize_stage_trace(&default_target_stage_trace());
-    // 两种系统都保留 models/infra 逻辑目标，供详情页展示完整范围；WFusion 的 infra
-    // 目标由调度器在同一次单仓库更新成功后置为成功，不会单独调用运行时。
+    // 全量发布保留两个逻辑目标；WFusion 的 infra 目标由调度器在同一次 all 请求成功后置为成功。
     let has_infra_target = full_publish;
-    let target_release_group = if release_system.is_wfusion() {
+    let target_release_group = if full_publish && release_system.is_wfusion() {
         ReleaseGroup::Models
     } else {
         release_group
+    };
+    let target_request_group = if full_publish && release_system.is_wfusion() {
+        GROUP_ALL
+    } else {
+        target_release_group.as_ref()
     };
     let mut new_targets = Vec::with_capacity(devices.len() * if has_infra_target { 2 } else { 1 });
     for device in &devices {
@@ -166,11 +170,18 @@ pub async fn publish_release_logic(
             attempt_no: 1,
             operation: "publish".to_string(),
             previous_group_version: None,
-            request_summary: None,
+            request_summary: Some(
+                serde_json::json!({"group": target_request_group, "synthetic": false}).to_string(),
+            ),
             response_status: None,
             response_summary: None,
         });
         if has_infra_target {
+            let companion_group = if release_system.is_wfusion() {
+                GROUP_ALL
+            } else {
+                GROUP_INFRA
+            };
             new_targets.push(NewReleaseTarget {
                 release_id: id,
                 device_id: device.id,
@@ -188,7 +199,13 @@ pub async fn publish_release_logic(
                 attempt_no: 1,
                 operation: "publish".to_string(),
                 previous_group_version: None,
-                request_summary: None,
+                request_summary: Some(
+                    serde_json::json!({
+                        "group": companion_group,
+                        "synthetic": release_system.is_wfusion()
+                    })
+                    .to_string(),
+                ),
                 response_status: None,
                 response_summary: None,
             });
@@ -210,7 +227,7 @@ pub async fn publish_release_logic(
     if !published_parts.contains(&release_group) {
         published_parts.push(release_group);
     }
-    let effective_release_group = if release_system.is_wfusion() || full_publish {
+    let effective_release_group = if full_publish {
         GROUP_ALL.to_string()
     } else {
         summarize_published_groups(&published_parts)
@@ -293,26 +310,42 @@ pub async fn retry_release_logic(
             .iter()
             .find(|target| target.release_group == GROUP_INFRA);
 
-        if is_full_publish && system.is_wfusion() {
-            // 兼容旧的双 target 记录：WFusion models 请求已覆盖单仓库全部文件，
-            // infra 目标只作为历史展示状态，等同一请求完成后不再重复调用运行时。
-            if let Some(models) = models
-                && models.status != ReleaseTargetStatus::SUCCESS.as_ref()
-                && failed.iter().any(|target| target.id == models.id)
-            {
+        if system.is_wfusion() {
+            let full_models_failed = models.is_some_and(|target| {
+                failed.iter().any(|failed| failed.id == target.id)
+                    && (target_request_group(target).as_deref() == Some(GROUP_ALL)
+                        || (target_request_group(target).is_none() && is_full_publish))
+            });
+            let synthetic_infra_failed = infra.is_some_and(|target| {
+                failed.iter().any(|failed| failed.id == target.id)
+                    && (is_wfusion_full_publish_companion(target)
+                        || (target.request_summary.is_none() && is_full_publish))
+            });
+
+            if full_models_failed {
+                let models = models.expect("full_models_failed requires models target");
                 queue_failed_target(models.id).await?;
                 affected += 1;
                 if let Some(infra) = infra
+                    && (is_wfusion_full_publish_companion(infra)
+                        || (infra.request_summary.is_none() && is_full_publish))
                     && infra.status != ReleaseTargetStatus::SUCCESS.as_ref()
                 {
                     park_infra_target(infra.id).await?;
                 }
-            } else if let Some(infra) = infra
-                && infra.status == ReleaseTargetStatus::FAIL.as_ref()
+            } else if synthetic_infra_failed
+                && models
+                    .is_some_and(|target| target.status == ReleaseTargetStatus::SUCCESS.as_ref())
             {
-                // models 已成功时，单仓库更新已经覆盖 infra，无需重新部署。
+                let infra = infra.expect("synthetic_infra_failed requires infra target");
+                // 全量请求已经完成时，展示用的 infra 目标无需再调用运行时。
                 mark_single_repo_infra_success(infra.id).await?;
                 affected += 1;
+            } else {
+                for target in failed.iter().filter(|target| target.device_id == device_id) {
+                    queue_failed_target(target.id).await?;
+                    affected += 1;
+                }
             }
             continue;
         }
@@ -438,7 +471,10 @@ pub async fn rollback_release_logic(
     req: ReleaseTargetActionRequest,
 ) -> Result<ReleasePublishResponse, AppError> {
     let targets = latest_target_per_device_group(find_release_targets_by_release(id).await?);
-    let selected = select_targets(&targets, &req);
+    let selected = select_targets(&targets, &req)
+        .into_iter()
+        .filter(|target| !is_wfusion_full_publish_companion(target))
+        .collect::<Vec<_>>();
 
     if selected.is_empty() {
         return Err(AppError::Validation("未找到可回滚的设备".to_string()));

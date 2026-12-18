@@ -199,8 +199,8 @@ export async function fetchMmdbFiles() {
 }
 
 /** 启动 MMDB 导入任务。 */
-export async function startGeoImport(fileName) {
-  const response = await httpRequest.post('/knowledge-sync/geo-imports', { file_name: fileName });
+export async function startGeoImport(fileName, force = false) {
+  const response = await httpRequest.post('/knowledge-sync/geo-imports', { file_name: fileName, force });
   return mapGeoRun(response?.data || response);
 }
 

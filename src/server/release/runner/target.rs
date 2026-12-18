@@ -3,6 +3,7 @@
 use super::status::{StageUpdate, apply_stage_updates};
 use super::*;
 use crate::db::ReleaseGroup;
+use crate::server::release::target_request_group;
 use crate::utils::{DeployCheckResult, DeployResult, PublishPayload, ServiceError};
 
 impl ReleaseTaskRunner {
@@ -33,15 +34,24 @@ impl ReleaseTaskRunner {
             .unwrap_or(&target.target_config_version);
         let release_group = ReleaseGroup::parse(&target.release_group)
             .map_err(|err| anyhow::anyhow!(err.to_string()))?;
-        let request_group = if device.system.starts_with("wfusion") {
-            GROUP_ALL
+        let request_group = if let Some(group) = target_request_group(target) {
+            group
+        } else if device.system.starts_with("wfusion")
+            && find_release_by_id(target.release_id)
+                .await?
+                .is_some_and(|release| release.release_group == GROUP_ALL)
+        {
+            // 旧记录没有保存本次请求范围；此前 WFusion 只支持全量发布。
+            GROUP_ALL.to_string()
         } else {
-            release_group.as_ref()
+            release_group.as_ref().to_string()
         };
+        let synthetic = crate::server::release::is_wfusion_full_publish_companion(target);
         let request_summary = serde_json::json!({
             "operation": if is_rollback { "compensate" } else { "publish" },
             "version": version,
             "group": request_group,
+            "synthetic": synthetic,
             "wait": true,
             "update": true,
         })
@@ -56,7 +66,9 @@ impl ReleaseTaskRunner {
             },
         )
         .await?;
-        let result = self.deploy_to_device(device, version, release_group).await;
+        let result = self
+            .deploy_to_device(device, version, release_group, &request_group)
+            .await;
 
         let resp = match result {
             Ok(resp) => resp,
@@ -396,6 +408,7 @@ impl ReleaseTaskRunner {
         device: &Device,
         version: &str,
         release_group: ReleaseGroup,
+        request_group: &str,
     ) -> Result<DeployResult, ServiceError> {
         if device.system.starts_with("wfusion") {
             return self
@@ -404,6 +417,7 @@ impl ReleaseTaskRunner {
                     device,
                     PublishPayload {
                         version: version.to_string(),
+                        group: request_group.to_string(),
                     },
                 )
                 .await;

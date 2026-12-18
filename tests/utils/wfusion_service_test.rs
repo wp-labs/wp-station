@@ -170,6 +170,7 @@ async fn test_wfusion_publish_supports_immediate_apply_response() {
             &device,
             PublishPayload {
                 version: "1.2.3".to_string(),
+                group: "models".to_string(),
             },
         )
         .await
@@ -186,8 +187,8 @@ async fn test_wfusion_publish_supports_immediate_apply_response() {
     let request_body = request.split_once("\r\n\r\n").unwrap().1;
     assert!(request_body.contains("\"version\":\"1.2.3\""));
     assert!(
-        !request_body.contains("\"group\""),
-        "WFusion 单仓库发布请求不能传 models/infra 分组"
+        request_body.contains("\"group\":\"models\""),
+        "WFusion 发布请求应携带所选发布分组"
     );
 }
 
@@ -207,6 +208,7 @@ async fn test_wfusion_publish_treats_restart_required_as_completed_result() {
             &device,
             PublishPayload {
                 version: "1.2.3".to_string(),
+                group: "infra".to_string(),
             },
         )
         .await
@@ -239,6 +241,7 @@ async fn test_wfusion_publish_rejects_response_with_error_field() {
             &device,
             PublishPayload {
                 version: "1.2.3".to_string(),
+                group: "all".to_string(),
             },
         )
         .await

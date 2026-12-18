@@ -1311,6 +1311,11 @@ async fn has_unreleased_changes(
 ) -> Result<bool, AppError> {
     let (releases, _) = find_all_releases(Some(system), 1, 1000, None, None, None, None).await?;
     for group in [ReleaseGroup::Models, ReleaseGroup::Infra] {
+        // WFusion 的 models/infra 共用一个仓库；按两组检查会把已记录的失败发布
+        // 在另一组再次误判为远端新改动。
+        if system.is_wfusion() && group == ReleaseGroup::Infra {
+            continue;
+        }
         let latest = find_latest_successful_release_by_group(system, group.as_ref()).await?;
         let area = match group {
             ReleaseGroup::Models => ProjectArea::Models,
@@ -1343,31 +1348,40 @@ async fn has_unreleased_changes(
                 .id()
                 .to_string()
         };
-        // 只使用 Station 记录的提交 SHA；远端人工 tag 不参与草稿判定。
-        let mut already_recorded = false;
+        // 只使用 Station 记录的提交；远端人工 tag 不参与草稿判定。
+        let mut recorded_shas = Vec::new();
         for release in releases.iter().filter(|release| {
             release.release_group != crate::constants::release::GROUP_DRAFT
-                && (release.release_group == group.as_ref()
+                && (system.is_wfusion()
+                    || release.release_group == group.as_ref()
                     || release.release_group == crate::constants::release::GROUP_ALL)
         }) {
-            let recorded = find_release_git_targets(release.id)
+            if let Some(target) = find_release_git_targets(release.id)
                 .await?
                 .into_iter()
                 .find(|target| target.repo == alias)
-                .and_then(|target| target.final_main_sha);
-            if recorded.as_deref() == Some(main_sha.as_str()) {
-                already_recorded = true;
-                break;
+            {
+                recorded_shas.extend(target.final_main_sha);
+                recorded_shas.extend(target.branch_sha);
             }
         }
-        if already_recorded {
+        let repo = client.open(&spec.path).map_err(AppError::git)?;
+        let raw = repo.raw_repo().raw_repo();
+        let main_tree = raw
+            .revparse_single(&main_sha)
+            .and_then(|object| object.peel_to_tree())
+            .map_err(AppError::git)?;
+        if recorded_shas.iter().any(|sha| {
+            sha == &main_sha
+                || raw
+                    .revparse_single(sha)
+                    .and_then(|object| object.peel_to_tree())
+                    .is_ok_and(|tree| tree.id() == main_tree.id())
+        }) {
             continue;
         }
-        let repo = client.open(&spec.path).map_err(AppError::git)?;
         let baseline_sha = published_sha.or_else(|| {
-            repo.raw_repo()
-                .raw_repo()
-                .revparse_single(LOCAL_BASELINE_REF)
+            raw.revparse_single(LOCAL_BASELINE_REF)
                 .ok()
                 .map(|object| object.id().to_string())
         });

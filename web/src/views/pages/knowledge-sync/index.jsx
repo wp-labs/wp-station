@@ -152,11 +152,11 @@ function KnowledgeSyncPage() {
     if (geo?.configured && !geo?.error) loadFiles();
   };
 
-  const importMmdb = async () => {
+  const importMmdb = async (force = false) => {
     if (!selectedFile) return;
     setStartingImport(true);
     try {
-      const run = await startGeoImport(selectedFile);
+      const run = await startGeoImport(selectedFile, force);
       setGeo((current) => ({ ...current, latestRun: run }));
       message.success(t('knowledgeSync.geoImportStarted'));
     } catch (error) {
@@ -356,9 +356,16 @@ function KnowledgeSyncPage() {
                       disabled={geo.latestRun?.status === 'running'}
                       style={{ minWidth: 260 }}
                     />
-                    <Button type="primary" onClick={importMmdb} loading={startingImport}
+                    <Button type="primary" onClick={() => importMmdb()} loading={startingImport}
                       disabled={!selectedFile || geo.latestRun?.status === 'running'}>
                       {t('knowledgeSync.geoImport')}
+                    </Button>
+                    <Button onClick={() => Modal.confirm({
+                      title: t('knowledgeSync.geoReimportConfirmTitle'),
+                      content: t('knowledgeSync.geoReimportConfirmContent'),
+                      onOk: () => importMmdb(true),
+                    })} disabled={!selectedFile || startingImport || geo.latestRun?.status === 'running'}>
+                      {t('knowledgeSync.geoReimport')}
                     </Button>
                   </div>}
                 </div>}

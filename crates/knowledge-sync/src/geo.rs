@@ -414,7 +414,7 @@ impl GeoSyncService {
     }
 
     /// 创建导入记录；同一时刻只允许一个运行中的任务。
-    pub async fn start_import(&self, file_name: &str) -> Result<GeoRun> {
+    pub async fn start_import(&self, file_name: &str, force: bool) -> Result<GeoRun> {
         let path = self.validate_file(file_name)?;
         let (hash, database_type, build_epoch) =
             tokio::task::spawn_blocking(move || fingerprint_mmdb(&path))
@@ -430,14 +430,16 @@ impl GeoSyncService {
         if running {
             bail!("已有 Geo 导入正在运行");
         }
-        self.reject_duplicate(
-            &mut transaction,
-            file_name,
-            &hash,
-            &database_type,
-            build_epoch,
-        )
-        .await?;
+        if !force {
+            self.reject_duplicate(
+                &mut transaction,
+                file_name,
+                &hash,
+                &database_type,
+                build_epoch,
+            )
+            .await?;
+        }
         let row = sqlx::query(
             "INSERT INTO geo_sync_runs(status, stage, file_name, file_hash, database_type, build_epoch, row_limit, started_at) \
              VALUES ('running', 'queued', $1, $2, $3, $4, $5, strftime('%Y-%m-%dT%H:%M:%fZ','now')) RETURNING id, started_at",
@@ -508,8 +510,8 @@ impl GeoSyncService {
     }
 
     /// 后台执行导入，并将成功或失败持久化。
-    pub async fn execute_import(&self, run: GeoRun) {
-        let result = self.execute_import_inner(&run).await;
+    pub async fn execute_import(&self, run: GeoRun, force: bool) {
+        let result = self.execute_import_inner(&run, force).await;
         match result {
             Ok((count, _, _, _)) => {
                 info!("Geo 导入完成: run_id={}, rows={}", run.id, count);
@@ -817,7 +819,11 @@ impl GeoSyncService {
         unreachable!()
     }
 
-    async fn execute_import_inner(&self, run: &GeoRun) -> Result<(i64, String, String, i64)> {
+    async fn execute_import_inner(
+        &self,
+        run: &GeoRun,
+        force: bool,
+    ) -> Result<(i64, String, String, i64)> {
         self.set_stage(run.id, "snapshot").await?;
         let source = self.validate_file(&run.file_name)?;
         let workspace = tempfile::Builder::new()
@@ -879,16 +885,18 @@ impl GeoSyncService {
         if run.file_hash.as_deref() != Some(hash.as_str()) {
             bail!("MMDB 文件在点击导入后发生变化，请重新选择文件并重试");
         }
-        let mut check = self.runs.begin().await?;
-        self.reject_duplicate(
-            &mut check,
-            &run.file_name,
-            &hash,
-            &database_type,
-            build_epoch,
-        )
-        .await?;
-        check.rollback().await?;
+        if !force {
+            let mut check = self.runs.begin().await?;
+            self.reject_duplicate(
+                &mut check,
+                &run.file_name,
+                &hash,
+                &database_type,
+                build_epoch,
+            )
+            .await?;
+            check.rollback().await?;
+        }
         sqlx::query(
             "UPDATE geo_sync_runs SET progress_rows=$2, progress_percent=35, \
              file_hash=$3, source_row_count=$4, ipv6_source_row_count=$5, \
@@ -1205,21 +1213,15 @@ fn fingerprint_mmdb(path: &Path) -> Result<(String, String, i64)> {
 }
 
 fn pick_name(names: &geoip2::Names<'_>) -> String {
-    names
-        .simplified_chinese
-        .or(names.english)
-        .or(names.japanese)
-        .or(names.german)
-        .unwrap_or("")
-        .to_string()
+    names.english.unwrap_or("").to_string()
 }
 
 fn encode_geo_fields(record: &geoip2::City<'_>) -> Result<Vec<u8>> {
     let subdivision = record.subdivisions.first();
     let fields = [
-        record.continent.names.english.unwrap_or("").to_string(),
+        pick_name(&record.continent.names),
         record.country.iso_code.unwrap_or("").to_string(),
-        record.country.names.english.unwrap_or("").to_string(),
+        pick_name(&record.country.names),
         subdivision
             .and_then(|item| item.iso_code)
             .unwrap_or("")
@@ -1252,6 +1254,38 @@ fn encode_geo_fields(record: &geoip2::City<'_>) -> Result<Vec<u8>> {
         }
     }
     Ok(encoded)
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::*;
+
+    #[test]
+    fn geo_names_use_english_across_all_levels() {
+        let mut record = geoip2::City::default();
+        record.continent.names.english = Some("Asia");
+        record.continent.names.simplified_chinese = Some("亚洲");
+        record.country.iso_code = Some("CN");
+        record.country.names.english = Some("China");
+        record.country.names.simplified_chinese = Some("中国");
+        record
+            .subdivisions
+            .push(geoip2::city::Subdivision::default());
+        record.subdivisions[0].names.english = Some("Guangdong");
+        record.subdivisions[0].names.simplified_chinese = Some("广东");
+        record.city.names.english = Some("Guangzhou");
+        record.city.names.simplified_chinese = Some("广州");
+        let encoded = String::from_utf8(encode_geo_fields(&record).unwrap()).unwrap();
+        let fields: Vec<_> = encoded.split('\t').collect();
+        assert_eq!(
+            &fields[..6],
+            ["Asia", "CN", "China", "", "Guangdong", "Guangzhou"]
+        );
+
+        record.city.names.english = None;
+        let encoded = String::from_utf8(encode_geo_fields(&record).unwrap()).unwrap();
+        assert_eq!(encoded.split('\t').nth(5), Some(""));
+    }
 }
 
 fn write_tsv_field(writer: &mut impl Write, value: &str) -> Result<()> {

@@ -62,27 +62,18 @@ impl ReleaseTaskRunner {
             ReleaseStatus::PARTIAL_FAIL
         };
 
-        let is_wfusion = release
-            .system
-            .parse::<crate::utils::SystemKind>()
-            .is_ok_and(crate::utils::SystemKind::is_wfusion);
-        let aggregated_group = if is_wfusion {
-            // 一个 WFusion 仓库包含全量配置，不能因 target 内部使用 models 键而降级成部分发布。
-            GROUP_ALL.to_string()
-        } else {
-            match (
-                targets
-                    .iter()
-                    .any(|target| target.release_group == GROUP_MODELS),
-                targets
-                    .iter()
-                    .any(|target| target.release_group == GROUP_INFRA),
-            ) {
-                (true, true) => GROUP_ALL.to_string(),
-                (true, false) => GROUP_MODELS.to_string(),
-                (false, true) => GROUP_INFRA.to_string(),
-                (false, false) => release.release_group.clone(),
-            }
+        let aggregated_group = match (
+            targets
+                .iter()
+                .any(|target| target.release_group == GROUP_MODELS),
+            targets
+                .iter()
+                .any(|target| target.release_group == GROUP_INFRA),
+        ) {
+            (true, true) => GROUP_ALL.to_string(),
+            (true, false) => GROUP_MODELS.to_string(),
+            (false, true) => GROUP_INFRA.to_string(),
+            (false, false) => release.release_group.clone(),
         };
 
         let summary =

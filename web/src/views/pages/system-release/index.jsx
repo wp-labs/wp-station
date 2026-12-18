@@ -184,14 +184,9 @@ function SystemReleasePage() {
     return key ? t(`systemRelease.${key}`) : status || '—';
   };
 
-  const getAvailablePublishGroups = (releaseRecord, system = currentSystem) => {
+  const getAvailablePublishGroups = (releaseRecord) => {
     const status = String(releaseRecord?.status || '').toUpperCase();
     const releaseGroup = releaseRecord?.releaseGroup || 'draft';
-
-    if (system !== 'wparse') {
-      if (status === 'RUNNING') return [];
-      return ['all'];
-    }
 
     if (status === 'RUNNING') {
       return [];
@@ -205,7 +200,7 @@ function SystemReleasePage() {
     if (releaseGroup === 'infra') return ['models', 'infra'];
     return ['models', 'infra', 'all'];
   };
-  const availablePublishGroups = getAvailablePublishGroups(currentRelease, currentSystem);
+  const availablePublishGroups = getAvailablePublishGroups(currentRelease);
   const restoreProgressVisible = publishMode === 'restore' && Boolean(restoreProgress);
   const activeProgress = restoreProgressVisible ? restoreProgress : publishProgress;
 
@@ -424,7 +419,7 @@ function SystemReleasePage() {
         return;
       }
     }
-    const availableGroups = getAvailablePublishGroups(releaseRecord, currentSystem);
+    const availableGroups = getAvailablePublishGroups(releaseRecord);
     if (availableGroups.length === 0) {
       Modal.warning({
         title: t('systemRelease.publishWarning'),
