@@ -7,6 +7,7 @@ export async function fetchKnowledgeSyncStatus() {
   const asset = payload?.asset || {};
   const geo = payload?.geo || {};
   const intel = payload?.intel || {};
+  const attck = payload?.attck || {};
   const agent = payload?.agent || {};
   const latestGeoRun = geo.latest_run || null;
 
@@ -67,6 +68,17 @@ export async function fetchKnowledgeSyncStatus() {
       latestSuccessRun: intel.latest_success_run ? mapIntelRun(intel.latest_success_run) : null,
       error: intel.error || '',
     },
+    attck: {
+      configured: Boolean(attck.configured),
+      intervalSeconds: attck.interval_seconds ?? null,
+      version: attck.version || '',
+      tacticCount: attck.tactic_count ?? null,
+      techniqueCount: attck.technique_count ?? null,
+      dataComponentCount: attck.data_component_count ?? null,
+      latestRun: attck.latest_run ? mapAttckRun(attck.latest_run) : null,
+      latestSuccessRun: attck.latest_success_run ? mapAttckRun(attck.latest_success_run) : null,
+      error: attck.error || '',
+    },
     agent: {
       configured: Boolean(agent.configured),
       intervalSeconds: agent.interval_seconds ?? null,
@@ -107,6 +119,24 @@ function mapIntelRun(run) {
     expiredCount: run.expired_count ?? 0,
     ipCount: run.ip_count ?? 0,
     domainCount: run.domain_count ?? 0,
+    error: run.error || '',
+    startedAt: run.started_at || '',
+    finishedAt: run.finished_at || '',
+  };
+}
+
+function mapAttckRun(run) {
+  return {
+    id: run.id,
+    status: run.status,
+    stage: run.stage,
+    readCount: run.read_count ?? 0,
+    invalidCount: run.invalid_count ?? 0,
+    tacticCount: run.tactic_count ?? 0,
+    techniqueCount: run.technique_count ?? 0,
+    revokedCount: run.revoked_count ?? 0,
+    dataComponentCount: run.data_component_count ?? 0,
+    version: run.version || '',
     error: run.error || '',
     startedAt: run.started_at || '',
     finishedAt: run.finished_at || '',
@@ -169,6 +199,15 @@ export async function fetchIntelRuns(page = 1, pageSize = 20) {
   return { total: payload.total || 0, items: (payload.items || []).map(mapIntelRun) };
 }
 
+/** 分页读取 ATT&CK 分类字典同步历史。 */
+export async function fetchAttckRuns(page = 1, pageSize = 20) {
+  const response = await httpRequest.get('/knowledge-sync/attck-runs', {
+    params: { limit: pageSize, offset: (page - 1) * pageSize },
+  });
+  const payload = response?.items ? response : response?.data || { items: [], total: 0 };
+  return { total: payload.total || 0, items: (payload.items || []).map(mapAttckRun) };
+}
+
 /** 分页读取 Agent 映射同步历史。 */
 export async function fetchAgentRuns(page = 1, pageSize = 20) {
   const response = await httpRequest.get('/knowledge-sync/agent-runs', {
@@ -180,7 +219,7 @@ export async function fetchAgentRuns(page = 1, pageSize = 20) {
 
 /** 清空指定类别的同步执行历史。 */
 export async function clearSyncRuns(kind) {
-  if (!['asset', 'intel', 'agent'].includes(kind)) {
+  if (!['asset', 'intel', 'attck', 'agent'].includes(kind)) {
     throw new Error('无效的同步历史类型');
   }
   const response = await httpRequest.delete(`/knowledge-sync/runs/${kind}/history`);

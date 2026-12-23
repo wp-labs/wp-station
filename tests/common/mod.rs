@@ -96,6 +96,7 @@ impl TestContext {
             "WP_KSYNC_DORIS_USER",
             "WP_KSYNC_DORIS_PASSWORD",
             "WP_KSYNC_INTEL_INTERVAL",
+            "WP_KSYNC_ATTCK_INTERVAL",
             "WP_KSYNC_REDIS_URL",
             "WP_KSYNC_AGENT_PROMETHEUS_URL",
             "WP_KSYNC_AGENT_INTERVAL",

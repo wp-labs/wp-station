@@ -2,12 +2,13 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Alert, Button, Card, Col, Descriptions, Modal, Progress, Row, Select, Spin, Statistic, Table, Tag, Tooltip, message } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
-import { clearSyncRuns, fetchAgentRuns, fetchAssetRuns, fetchGeoRuns, fetchIntelRuns, fetchKnowledgeSyncStatus, fetchMmdbFiles, startGeoImport } from '@/services/knowledge_sync';
+import { clearSyncRuns, fetchAgentRuns, fetchAssetRuns, fetchAttckRuns, fetchGeoRuns, fetchIntelRuns, fetchKnowledgeSyncStatus, fetchMmdbFiles, startGeoImport } from '@/services/knowledge_sync';
 
 const HISTORY_MODAL_LAYOUT = {
   asset: { width: 1120 },
   geo: { width: 1300 },
   intel: { width: 1100 },
+  attck: { width: 1100 },
   agent: { width: 900 },
 };
 
@@ -29,6 +30,7 @@ function KnowledgeSyncPage() {
   const [asset, setAsset] = useState(null);
   const [geo, setGeo] = useState(null);
   const [intel, setIntel] = useState(null);
+  const [attck, setAttck] = useState(null);
   const [agent, setAgent] = useState(null);
   const [files, setFiles] = useState([]);
   const [selectedFile, setSelectedFile] = useState(null);
@@ -50,6 +52,7 @@ function KnowledgeSyncPage() {
       setAsset(result.asset);
       setGeo(result.geo);
       setIntel(result.intel);
+      setAttck(result.attck);
       setAgent(result.agent);
     } catch (error) {
       if (showError) {
@@ -75,9 +78,9 @@ function KnowledgeSyncPage() {
 
   useEffect(() => {
     loadStatus();
-    const timer = window.setInterval(() => loadStatus(false), geo?.latestRun?.status === 'running' || intel?.latestRun?.status === 'running' || agent?.latestRun?.status === 'running' ? 5000 : 30000);
+    const timer = window.setInterval(() => loadStatus(false), geo?.latestRun?.status === 'running' || intel?.latestRun?.status === 'running' || attck?.latestRun?.status === 'running' || agent?.latestRun?.status === 'running' ? 5000 : 30000);
     return () => window.clearInterval(timer);
-  }, [loadStatus, geo?.latestRun?.status, intel?.latestRun?.status, agent?.latestRun?.status]);
+  }, [loadStatus, geo?.latestRun?.status, intel?.latestRun?.status, attck?.latestRun?.status, agent?.latestRun?.status]);
 
   useEffect(() => {
     if (geo?.latestRun?.status !== 'running') return undefined;
@@ -98,7 +101,11 @@ function KnowledgeSyncPage() {
     if (!historyKind) return undefined;
     let active = true;
     setHistoryLoading(true);
-    const fetchRuns = historyKind === 'asset' ? fetchAssetRuns : historyKind === 'geo' ? fetchGeoRuns : historyKind === 'agent' ? fetchAgentRuns : fetchIntelRuns;
+    const fetchRuns = historyKind === 'asset' ? fetchAssetRuns
+      : historyKind === 'geo' ? fetchGeoRuns
+        : historyKind === 'agent' ? fetchAgentRuns
+          : historyKind === 'attck' ? fetchAttckRuns
+            : fetchIntelRuns;
     fetchRuns(historyPage, historyPageSize)
       .then((result) => { if (active) setHistory(result); })
       .catch((error) => {
@@ -117,7 +124,7 @@ function KnowledgeSyncPage() {
 
   const confirmClearHistory = () => {
     const kind = historyKind;
-    if (!['asset', 'intel', 'agent'].includes(kind)) return;
+    if (!['asset', 'intel', 'attck', 'agent'].includes(kind)) return;
     const title = t(`knowledgeSync.${kind}History`);
     Modal.confirm({
       title: t('knowledgeSync.clearHistoryConfirmTitle'),
@@ -238,6 +245,21 @@ function KnowledgeSyncPage() {
     { title: t('knowledgeSync.historyInvalid'), dataIndex: 'invalidCount', width: 85 },
     { title: t('knowledgeSync.historyIp'), dataIndex: 'ipCount', width: 85 },
     { title: t('knowledgeSync.historyDomain'), dataIndex: 'domainCount', width: 85 },
+    { title: t('knowledgeSync.historyStart'), dataIndex: 'startedAt', width: 150,
+      render: (value) => formatTime(value, i18n.language) },
+    { title: t('knowledgeSync.historyEnd'), dataIndex: 'finishedAt', width: 150,
+      render: (value) => formatTime(value, i18n.language) },
+    { title: t('knowledgeSync.historyMessage'), dataIndex: 'error', ellipsis: true,
+      render: (value) => <Tooltip title={value}><span>{value || '—'}</span></Tooltip> },
+  ];
+  const attckHistoryColumns = [
+    { title: t('knowledgeSync.historyId'), dataIndex: 'id', width: 65 },
+    { title: t('knowledgeSync.lastRun'), dataIndex: 'status', width: 90,
+      render: (value) => t(`knowledgeSync.runStatus.${value}`, { defaultValue: value }) },
+    { title: t('knowledgeSync.attckVersion'), dataIndex: 'version', width: 90 },
+    { title: t('knowledgeSync.attckTactics'), dataIndex: 'tacticCount', width: 85 },
+    { title: t('knowledgeSync.attckTechniques'), dataIndex: 'techniqueCount', width: 110 },
+    { title: t('knowledgeSync.attckRevoked'), dataIndex: 'revokedCount', width: 95 },
     { title: t('knowledgeSync.historyStart'), dataIndex: 'startedAt', width: 150,
       render: (value) => formatTime(value, i18n.language) },
     { title: t('knowledgeSync.historyEnd'), dataIndex: 'finishedAt', width: 150,
@@ -475,6 +497,47 @@ function KnowledgeSyncPage() {
                 {intel.latestRun?.error && <Alert type="error" showIcon message={intel.latestRun.error} style={{ marginTop: 16 }} />}
               </Card>
             )}
+            {attck && (
+              <Card title={t('knowledgeSync.attckTitle')}
+                extra={<div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Button type="link" onClick={() => openHistory('attck')} disabled={!attck.configured}>
+                    {t('knowledgeSync.history')}
+                  </Button>
+                  <Tag color={!attck.configured ? 'default' : attck.error || !attck.intervalSeconds ? 'warning' : 'success'}>
+                    {!attck.configured ? t('knowledgeSync.notConfigured')
+                      : attck.error || !attck.intervalSeconds ? t('knowledgeSync.taskUnavailable')
+                        : t('knowledgeSync.taskActive')}
+                  </Tag>
+                </div>}>
+                {attck.error && <Alert type="error" showIcon message={attck.error} style={{ marginBottom: 16 }} />}
+                {!attck.configured && <Alert type="info" showIcon message={t('knowledgeSync.attckNotConfigured')} style={{ marginBottom: 16 }} />}
+                <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+                  <Col xs={12} md={8}><Statistic title={t('knowledgeSync.attckTactics')}
+                    value={attck.tacticCount ?? 0} /></Col>
+                  <Col xs={12} md={8}><Statistic title={t('knowledgeSync.attckTechniques')}
+                    value={attck.techniqueCount ?? 0} /></Col>
+                  <Col xs={12} md={8}><Statistic title={t('knowledgeSync.attckDataComponents')}
+                    value={attck.dataComponentCount ?? 0} /></Col>
+                </Row>
+                <Descriptions column={{ xs: 1, sm: 2 }} size="small">
+                  <Descriptions.Item label={t('knowledgeSync.attckVersion')}>
+                    {attck.version || t('knowledgeSync.versionUnknown')}
+                  </Descriptions.Item>
+                  <Descriptions.Item label={t('knowledgeSync.schedule')}>
+                    {attck.intervalSeconds == null ? '—'
+                      : attck.intervalSeconds % 3600 === 0
+                        ? t('knowledgeSync.everyHours', { count: attck.intervalSeconds / 3600 })
+                        : attck.intervalSeconds % 60 === 0
+                          ? t('knowledgeSync.everyMinutes', { count: attck.intervalSeconds / 60 })
+                          : t('knowledgeSync.everySeconds', { count: attck.intervalSeconds })}
+                  </Descriptions.Item>
+                  <Descriptions.Item label={t('knowledgeSync.lastDataTime')}>
+                    {formatTime(attck.latestSuccessRun?.finishedAt, i18n.language)}
+                  </Descriptions.Item>
+                </Descriptions>
+                {attck.latestRun?.error && <Alert type="error" showIcon message={attck.latestRun.error} style={{ marginTop: 16 }} />}
+              </Card>
+            )}
             {agent && (
               <Card title={t('knowledgeSync.agentTitle')}
                 extra={<div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -511,7 +574,7 @@ function KnowledgeSyncPage() {
       <Modal
         title={<div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingRight: 24 }}>
           <span>{historyKind ? t(`knowledgeSync.${historyKind}History`) : ''}</span>
-          {(historyKind === 'asset' || historyKind === 'intel' || historyKind === 'agent') && (
+          {(historyKind === 'asset' || historyKind === 'intel' || historyKind === 'attck' || historyKind === 'agent') && (
             <Button danger size="small" disabled={!history.total || historyLoading} loading={historyClearing} onClick={confirmClearHistory}>
               {t('knowledgeSync.clearHistory')}
             </Button>
@@ -528,7 +591,7 @@ function KnowledgeSyncPage() {
         <Table
           className="knowledge-sync-history-table"
           rowKey="id"
-          columns={historyKind === 'asset' ? assetHistoryColumns : historyKind === 'geo' ? geoHistoryColumns : historyKind === 'agent' ? agentHistoryColumns : intelHistoryColumns}
+          columns={historyKind === 'asset' ? assetHistoryColumns : historyKind === 'geo' ? geoHistoryColumns : historyKind === 'agent' ? agentHistoryColumns : historyKind === 'attck' ? attckHistoryColumns : intelHistoryColumns}
           dataSource={history.items}
           loading={historyLoading}
           tableLayout="fixed"

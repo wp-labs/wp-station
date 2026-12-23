@@ -62,6 +62,16 @@ pub async fn list_intel_runs(
     Ok(HttpResponse::Ok().json(state.intel_history(limit, offset).await?))
 }
 
+#[get("/api/knowledge-sync/attck-runs")]
+/// 查询 Doris → Redis ATT&CK 分类字典同步历史。
+pub async fn list_attck_runs(
+    state: web::Data<KnowledgeSyncState>,
+    query: web::Query<HistoryQuery>,
+) -> Result<HttpResponse, AppError> {
+    let (limit, offset) = query.bounds()?;
+    Ok(HttpResponse::Ok().json(state.attck_history(limit, offset).await?))
+}
+
 #[get("/api/knowledge-sync/agent-runs")]
 /// 查询 Prometheus → Redis Agent 映射同步历史。
 pub async fn list_agent_runs(

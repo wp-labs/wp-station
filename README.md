@@ -107,7 +107,7 @@ Station 的 Git 同步和设备部署是两个阶段。远端已有 tag 只能�
 
 ## 知识库同步
 
-知识库同步页面展示资产、Geo、情报和 Agent 数据的状态与运行历史。各数据源按需配置。资产使用 PostgreSQL 定时任务，Geo 从 MMDB 手动导入，情报从 Doris 同步到 Redis，Agent 数据从 Prometheus 同步到 Redis。未配置的数据源不会启动相应任务。
+知识库同步页面展示资产、Geo、情报、ATT&CK 和 Agent 数据的状态与运行历史。各数据源按需配置。资产使用 PostgreSQL 定时任务，Geo 从 MMDB 手动导入，情报和 ATT&CK 分类字典从 Doris 同步到 Redis，Agent 数据从 Prometheus 同步到 Redis。未配置的数据源不会启动相应任务。
 
 下面是在本机运行时可参考的环境变量示例。根据实际服务地址、数据库名和账号替换占位值；只配置需要启用的数据源。环境变量要在启动 `cargo run` 的同一个终端中设置。
 
@@ -143,6 +143,17 @@ export WP_KSYNC_REDIS_URL='redis://:YOUR_REDIS_PASSWORD@127.0.0.1:6379/'
 export WP_KSYNC_INTEL_INTERVAL='300'
 ```
 
+**ATT&CK 分类字典**：与情报同步共用 `WP_KSYNC_DORIS_*` 和 `WP_KSYNC_REDIS_URL`，从 `intel.stix_object` 读取 MITRE ATT&CK Enterprise 战术、技术和废止映射，写入 Redis `attck:taxonomy:*`。`WP_KSYNC_ATTCK_INTERVAL` 单位是秒，默认 3600，最小 60。
+
+```bash
+export WP_KSYNC_DORIS_HOST='127.0.0.1'
+export WP_KSYNC_DORIS_PORT='9030'
+export WP_KSYNC_DORIS_USER='root'
+export WP_KSYNC_DORIS_PASSWORD='YOUR_DORIS_PASSWORD'
+export WP_KSYNC_REDIS_URL='redis://:YOUR_REDIS_PASSWORD@127.0.0.1:6379/'
+export WP_KSYNC_ATTCK_INTERVAL='3600'
+```
+
 **Agent 同步**：从 Prometheus 读取并写入 Redis，可与情报同步共用 `WP_KSYNC_REDIS_URL`。`WP_KSYNC_AGENT_INTERVAL` 同样以秒为单位，最小 60 秒。
 
 ```bash
@@ -151,7 +162,7 @@ export WP_KSYNC_REDIS_URL='redis://:YOUR_REDIS_PASSWORD@127.0.0.1:6379/'
 export WP_KSYNC_AGENT_INTERVAL='300'
 ```
 
-配置完成后重启 Station，查看启动日志中的 `asset_configured`、`geo_configured`、`intel_configured` 和 `agent_configured`，再到知识库同步页面检查任务状态。没有设置对应地址的任务会跳过初始化。示例中的密码仅为占位符，不应原样使用或提交到 Git。
+配置完成后重启 Station，查看启动日志中的 `asset_configured`、`geo_configured`、`intel_configured`、`attck_configured` 和 `agent_configured`，再到知识库同步页面检查任务状态。没有设置对应地址的任务会跳过初始化。示例中的密码仅为占位符，不应原样使用或提交到 Git。
 
 ## 开发
 

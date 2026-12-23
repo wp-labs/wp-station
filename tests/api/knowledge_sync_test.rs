@@ -12,6 +12,7 @@ async fn test_knowledge_sync_api_handles_unconfigured_services_without_connectio
             .service(wp_station::api::list_asset_runs)
             .service(wp_station::api::list_geo_runs)
             .service(wp_station::api::list_intel_runs)
+            .service(wp_station::api::list_attck_runs)
             .service(wp_station::api::list_agent_runs)
             .service(wp_station::api::clear_sync_runs)
             .service(wp_station::api::list_mmdb_files)
@@ -26,7 +27,7 @@ async fn test_knowledge_sync_api_handles_unconfigured_services_without_connectio
     let response = test::call_service(&app, status).await;
     assert_eq!(response.status(), StatusCode::OK);
     let status: serde_json::Value = test::read_body_json(response).await;
-    for service in ["asset", "geo", "intel", "agent"] {
+    for service in ["asset", "geo", "intel", "attck", "agent"] {
         assert_eq!(status[service]["configured"], false);
     }
 
@@ -44,6 +45,7 @@ async fn test_knowledge_sync_api_handles_unconfigured_services_without_connectio
         "/api/knowledge-sync/asset-runs?limit=1",
         "/api/knowledge-sync/geo-runs?limit=1",
         "/api/knowledge-sync/intel-runs?limit=1",
+        "/api/knowledge-sync/attck-runs?limit=1",
         "/api/knowledge-sync/agent-runs?limit=1",
     ] {
         let request = test::TestRequest::get().uri(uri).to_request();

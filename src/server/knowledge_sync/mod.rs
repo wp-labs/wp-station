@@ -4,6 +4,9 @@ use serde::Serialize;
 use wp_station_knowledge_sync::agent::{
     AgentRun, AgentSyncConfig, AgentSyncService, AgentSyncStatus,
 };
+use wp_station_knowledge_sync::attck::{
+    AttckRun, AttckSyncConfig, AttckSyncService, AttckSyncStatus,
+};
 use wp_station_knowledge_sync::geo::{
     GeoRun, GeoSyncConfig, GeoSyncService, GeoSyncStatus, MmdbFile,
 };
@@ -26,6 +29,8 @@ pub struct KnowledgeSyncState {
     geo_startup_status: GeoSyncStatus,
     intel_service: Option<IntelSyncService>,
     intel_startup_status: IntelSyncStatus,
+    attck_service: Option<AttckSyncService>,
+    attck_startup_status: AttckSyncStatus,
     agent_service: Option<AgentSyncService>,
     agent_startup_status: AgentSyncStatus,
 }
@@ -70,15 +75,18 @@ impl KnowledgeSyncState {
         }
         let (geo_service, geo_startup_status) = initialize_geo(run_store.as_ref()).await;
         let (intel_service, intel_startup_status) = initialize_intel(run_store.as_ref()).await;
+        let (attck_service, attck_startup_status) = initialize_attck(run_store.as_ref()).await;
         let (agent_service, agent_startup_status) = initialize_agent(run_store.as_ref()).await;
         info!(
-            "知识库同步启动检查完成: asset_configured={}, asset_cron_active={:?}, geo_configured={}, geo_index_ready={}, intel_configured={}, intel_timer_started={}, agent_configured={}, agent_timer_started={}",
+            "知识库同步启动检查完成: asset_configured={}, asset_cron_active={:?}, geo_configured={}, geo_index_ready={}, intel_configured={}, intel_timer_started={}, attck_configured={}, attck_timer_started={}, agent_configured={}, agent_timer_started={}",
             asset_startup_status.configured,
             asset_startup_status.task_active,
             geo_startup_status.configured,
             geo_startup_status.index_ready,
             intel_startup_status.configured,
             intel_startup_status.configured && intel_startup_status.error.is_none(),
+            attck_startup_status.configured,
+            attck_startup_status.configured && attck_startup_status.error.is_none(),
             agent_startup_status.configured,
             agent_startup_status.configured && agent_startup_status.error.is_none()
         );
@@ -89,6 +97,8 @@ impl KnowledgeSyncState {
             geo_startup_status,
             intel_service,
             intel_startup_status,
+            attck_service,
+            attck_startup_status,
             agent_service,
             agent_startup_status,
         }
@@ -179,6 +189,20 @@ impl KnowledgeSyncState {
             .map_err(AppError::internal)
     }
 
+    /// 查询 ATT&CK 分类字典同步历史。
+    pub async fn attck_history(
+        &self,
+        limit: i64,
+        offset: i64,
+    ) -> Result<RunHistory<AttckRun>, AppError> {
+        self.attck_service
+            .as_ref()
+            .ok_or_else(|| AppError::validation("ATT&CK 同步未配置"))?
+            .history(limit, offset)
+            .await
+            .map_err(AppError::internal)
+    }
+
     /// 查询 Agent 映射同步历史。
     pub async fn agent_history(
         &self,
@@ -207,6 +231,13 @@ impl KnowledgeSyncState {
                 .intel_service
                 .as_ref()
                 .ok_or_else(|| AppError::validation("情报同步未配置"))?
+                .clear_history()
+                .await
+                .map_err(AppError::internal)?,
+            "attck" => self
+                .attck_service
+                .as_ref()
+                .ok_or_else(|| AppError::validation("ATT&CK 同步未配置"))?
                 .clear_history()
                 .await
                 .map_err(AppError::internal)?,
@@ -265,6 +296,56 @@ async fn initialize_agent(
             (
                 Some(service),
                 AgentSyncStatus::unavailable(format!("{error:#}")),
+            )
+        }
+    }
+}
+
+async fn initialize_attck(
+    run_store: Option<&RunStore>,
+) -> (Option<AttckSyncService>, AttckSyncStatus) {
+    let config = match AttckSyncConfig::from_env() {
+        Ok(Some(config)) => config,
+        Ok(None) => {
+            info!("ATT&CK 同步未配置，跳过定时器初始化");
+            return (None, AttckSyncStatus::unconfigured());
+        }
+        Err(error) => {
+            warn!("ATT&CK 同步环境配置无效: error={}", error);
+            return (None, AttckSyncStatus::unavailable(error.to_string()));
+        }
+    };
+    let Some(run_store) = run_store else {
+        warn!("ATT&CK 同步初始化失败: error=Station SQLite 运行记录库不可用");
+        return (
+            None,
+            AttckSyncStatus::unavailable("Station SQLite 运行记录库不可用"),
+        );
+    };
+    let service = match AttckSyncService::connect(config, run_store.clone()).await {
+        Ok(service) => service,
+        Err(error) => {
+            warn!("连接 ATT&CK 同步服务失败: error={:#}", error);
+            return (None, AttckSyncStatus::unavailable(error.to_string()));
+        }
+    };
+    match service.initialize().await {
+        Ok(status) => {
+            service.spawn_timer();
+            info!(
+                "ATT&CK 同步初始化完成，定时器已启动: interval_seconds={:?}, version={:?}, tactic_count={:?}, technique_count={:?}, startup_sync=false",
+                status.interval_seconds,
+                status.version,
+                status.tactic_count,
+                status.technique_count
+            );
+            (Some(service), status)
+        }
+        Err(error) => {
+            warn!("ATT&CK 同步初始化失败: error={:#}", error);
+            (
+                Some(service),
+                AttckSyncStatus::unavailable(error.to_string()),
             )
         }
     }
@@ -429,6 +510,7 @@ pub struct KnowledgeSyncStatusResponse {
     pub asset: AssetSyncStatus,
     pub geo: GeoSyncStatus,
     pub intel: IntelSyncStatus,
+    pub attck: AttckSyncStatus,
     pub agent: AgentSyncStatus,
 }
 
@@ -477,6 +559,17 @@ pub async fn get_knowledge_sync_status_logic(
             None => state.intel_startup_status.clone(),
         }
     };
+    let attck = if state.attck_startup_status.error.is_some() {
+        state.attck_startup_status.clone()
+    } else {
+        match &state.attck_service {
+            Some(service) => service
+                .status()
+                .await
+                .unwrap_or_else(|error| AttckSyncStatus::unavailable(error.to_string())),
+            None => state.attck_startup_status.clone(),
+        }
+    };
     let agent = if state.agent_startup_status.error.is_some() {
         state.agent_startup_status.clone()
     } else {
@@ -492,6 +585,7 @@ pub async fn get_knowledge_sync_status_logic(
         asset,
         geo,
         intel,
+        attck,
         agent,
     }
 }

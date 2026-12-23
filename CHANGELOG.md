@@ -16,6 +16,7 @@ Note:
 ### Added
 - Geo 导入支持确认后“重新导入”同一 MMDB：跳过重复版本检查，导入完成时替换现有表。
 - WParse 模拟调试改为内置文档样本（JSON、KV、Nginx 访问日志），不再从项目规则仓库读取示例。
+- 知识同步新增 MITRE ATT&CK 分类字典：从 Doris `intel.stix_object` 定时读取战术、技术和废止映射，原子写入 Redis `attck:taxonomy:*`，页面提供状态和运行历史。
 
 ### Changed
 - 适配 `wp-reactor v2.21.0`，同步更新 `wf-engine`、`wf-lang` 及锁定版本。
